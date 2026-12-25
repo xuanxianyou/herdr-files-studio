@@ -972,7 +972,7 @@ export default class Files extends View {
       try { userHome = home() || ""; } catch { userHome = ""; }
       const candidates = [userHome ? `${userHome}/.local/bin/hc` : null, "/opt/homebrew/bin/hc", "/usr/local/bin/hc"].filter(Boolean);
       for (const candidate of candidates) {
-        try { if (await fs.access(candidate).then(() => true, () => false)) { found = candidate; break; } } catch { /* try next */ }
+        try { if (await fs.readFile(candidate).then(() => true, () => false)) { found = candidate; break; } } catch { /* try next */ }
       }
     }
     if (found) this.hcPath = found;
@@ -1696,7 +1696,7 @@ export default class Files extends View {
       if (!clean) { block.error = "empty formula"; continue; }
       const key = mathCacheKey(clean, color, dpi);
       const cached = this.mathCache?.get(key);
-      if (cached && await fs.access(`${dir}/${cached.name}`).then(() => true, () => false)) {
+      if (cached && await fs.readFile(`${dir}/${cached.name}`).then(() => true, () => false)) {
         block.rel = cached.rel; block.width = cached.width; block.height = cached.height;
         rememberDiskKey(key);
         continue;

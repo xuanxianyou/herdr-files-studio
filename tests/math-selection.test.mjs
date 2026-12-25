@@ -38,6 +38,12 @@ test("math parser rejects currency and handles adjacent inline math", () => {
   assert.deepEqual(tokens.filter((t) => t.type === "inline").map((t) => t.tex), ["x", "y"]);
 });
 
+test("sanitizeTex removes presentation wrappers matplotlib does not know", () => {
+  assert.equal(sanitizeTex("\\boxed{x=1}"), "{x=1}");
+  assert.equal(sanitizeTex("\\underbrace{a+b}_{c}"), "{a+b}_{c}");
+  assert.equal(sanitizeTex("\\overbrace{x}^{n}"), "{x}^{n}");
+});
+
 test("sanitizeTex strips unsupported display macros and trim $TeX$ delimiters", () => {
   assert.equal(sanitizeTex("$$\\displaystyle \\frac{1}{2} & \\label{eq} \\nonumber$$".slice(2, -2)), "\\frac{1}{2}");
   assert.equal(sanitizeTex("\\begin{aligned} a \\\\ b & c \\end{aligned}"), "a b c");

@@ -124,6 +124,7 @@ export function sanitizeTex(tex) {
     .replace(/\\(?:label|tag)\{[^{}]*\}/g, "")
     .replace(/\\(?:nonumber|notag|limits|nolimits)\b/g, "")
     .replace(/\\(?:big|Big|bigg|Bigg)[lr]?\b/g, "")
+    .replace(/\\(?:boxed|underbrace|overbrace)\b/g, "")
     .replace(/\\[dt]frac\b/g, "\\frac")
     .replace(/\\[dt]binom\b/g, "\\binom")
     .replace(/\\operatorname\{([^{}]*)\}/g, "\\mathrm{$1}")

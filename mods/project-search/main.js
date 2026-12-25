@@ -542,7 +542,7 @@ export default class ProjectSearch extends View {
       const userHome = home();
       const candidates = [userHome ? `${userHome}/.local/bin/hc` : null, "/opt/homebrew/bin/hc", "/usr/local/bin/hc"].filter(Boolean);
       for (const candidate of candidates) {
-        try { if (await fs.access(candidate).then(() => true, () => false)) { found = candidate; break; } } catch {}
+        try { if (await fs.readFile(candidate).then(() => true, () => false)) { found = candidate; break; } } catch {}
       }
     }
     if (found) this.hcPath = found;
