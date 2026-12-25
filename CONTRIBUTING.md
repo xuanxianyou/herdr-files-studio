@@ -23,7 +23,7 @@ Herdr availability checks need a running Herdr Desktop 0.1.21+ installation.
 
 ## Working notes and privacy
 
-Requirements, reviews, QA evidence, screenshots from private workspaces, and other working records are intentionally **not** part of this public repository. Keep such material in the separate private repository/notes directory. Do not add personal paths, user names, machine names, internal project names, or personal screenshots to source, tests, README, or commit messages. Use neutral placeholders such as `/home/tester/work` and `build-host` in fixtures.
+Requirements, reviews, design notes, QA evidence, screenshots from private workspaces, and other working records are intentionally **not** part of this public repository. Keep such material in the separate private repository/notes directory. Do not add personal paths, user names, machine names, internal project names, or personal screenshots to source, tests, README, or commit messages. Use neutral placeholders such as `/home/tester/work` and `build-host` in fixtures.
 
 ## Pull requests
 

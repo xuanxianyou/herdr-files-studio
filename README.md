@@ -57,7 +57,7 @@ herdr-app check mods/files-studio
 herdr-app check mods/project-search
 ```
 
-模块结构、设计取舍见 [DESIGN.md](DESIGN.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。示例 Markdown 在 [docs/demo.md](docs/demo.md)。
+模块结构和开发约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。示例 Markdown 在 [docs/demo.md](docs/demo.md)。
 
 ## 许可
 
