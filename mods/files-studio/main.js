@@ -214,6 +214,7 @@ export default class Files extends View {
     this.draftPersistTask = null;
     this.autoSave = this.readPref(AUTOSAVE_KEY, false);
     this.autoSaveTimer = null; this.autoSaveBlocked = false;
+    this.themeStamp = null; this.themeRefreshScheduled = false;
     this.softWrap = this.readPref(SOFT_WRAP_KEY, false);
     this.docStale = false;
     this.markdownAsyncMeta = null;
@@ -1650,9 +1651,9 @@ export default class Files extends View {
   }
 
   async renderDisplayMath(blocks) {
+    const tone = settings()?.appearance === "light" ? "light" : "dark";
     const fg = String(theme()?.foreground ?? "");
-    const color = /^#[0-9a-fA-F]{6}/.test(fg) ? fg.slice(0, 7) : "#000000";
-    const tone = settings()?.dark === false ? "light" : "dark";
+    const color = /^#[0-9a-fA-F]{6}/.test(fg) ? fg.slice(0, 7) : (tone === "light" ? "#111111" : "#ffffff");
     const dpi = MATH_DPI;
     const shortErr = (value) => {
       const line = String(value ?? "").split("\n").map((part) => part.trim()).find(Boolean) || "";
@@ -1786,9 +1787,9 @@ export default class Files extends View {
   }
 
   markdownCacheId(path, root, on, text) {
+    const tone = settings()?.appearance === "light" ? "light" : "dark";
     const fg = String(theme()?.foreground ?? "");
-    const color = /^#[0-9a-fA-F]{6}/.test(fg) ? fg.slice(0, 7) : "#000000";
-    const tone = settings()?.dark === false ? "light" : "dark";
+    const color = /^#[0-9a-fA-F]{6}/.test(fg) ? fg.slice(0, 7) : (tone === "light" ? "#111111" : "#ffffff");
     return [on ?? "", root ?? "", path ?? "", color, tone, text.length, hashString(text)].join("\u0000");
   }
 
@@ -3249,10 +3250,36 @@ export default class Files extends View {
     if (entry.dir) this.toggle(path, cx); else this.show(path, cx);
   }
 
+  scheduleThemeRefresh(cx) {
+    if (this.themeRefreshScheduled) return;
+    this.themeRefreshScheduled = true;
+    cx.timer.after(0, (ncx) => {
+      this.themeRefreshScheduled = false;
+      if (!this.file || !this.context) return;
+      if (this.editDirty) this.storeDraft();
+      const file = this.file;
+      const mode = this.mode;
+      // Rebuild theme-derived EditorState syntax colors and formula PNGs.
+      // Stored draft is restored by _show, so unsaved keystrokes survive.
+      this._show(file, ncx, {
+        keepMode: true, approvedLarge: this.approvedLargePath === file,
+        keepNotice: true, keepPending: true, skipGuard: true,
+      });
+      if (mode && this.mode !== mode) this.mode = mode;
+    });
+    cx.notify();
+  }
+
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
+    const themeStamp = JSON.stringify(t);
+    if (!this.themeStamp) this.themeStamp = themeStamp;
+    else if (this.themeStamp !== themeStamp) {
+      this.themeStamp = themeStamp;
+      this.scheduleThemeRefresh(cx);
+    }
     const font = settings() ?? {};
     const bare = props()?.bare === true;
     try {
