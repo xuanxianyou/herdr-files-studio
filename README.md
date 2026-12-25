@@ -4,11 +4,7 @@
 
 在 Herdr Desktop 0.1.21（macOS）上开发，支持本地和通过 Herdr 连接的远端文件。
 
-## 效果
-
-| Markdown 预览：排版、代码高亮、公式 | Source：可编辑源码 |
-| --- | --- |
-| <img src="docs/screenshots/demo-preview.png" width="390" alt="Markdown preview"> | <img src="docs/screenshots/demo-source.png" width="390" alt="Editable Markdown Source"> |
+<p align="center"><img src="docs/screenshots/hero.webp" width="920" alt="Herdr Files Studio — a calmer Files panel for Herdr"></p>
 
 ## 功能
 
@@ -19,8 +15,13 @@
 - **搜索替换**：`rg` 优先、`grep` 回退；支持 regex、大小写敏感和 Replace All；结果与替换都用安全 CAS；新查询会真正取消旧搜索进程。
 - **终端文件链接**：Cmd/Ctrl-click 终端里的文件或目录路径，右侧 Files 自动跳到对应目录并打开（支持 `:line:column`）。
 - **选中 → Agent**：在源码、Markdown 预览或日志里选中内容，点击底部 `Ask agent →`，会把文件路径、行号和选区代码填入当前 tab 的 Agent 终端输入框；不自动按 Enter。
-- **主题**：界面、编辑器语法色、Markdown/日志/公式都从当前 Herdr theme token 取色；切换亮/暗主题时自动重载当前预览和编辑器（保留草稿），不是固定深色。
 - **性能/安全**：大于 2 MiB 的文本先显示闸门；Markdown 500 块 / 24 图预算；JSON/CSV/文件树/日志都有节点上限或虚拟列表；图片有并发加载；公式和预览后台渐进加载。
+
+## 主题
+
+界面、编辑器语法色、Markdown、日志和公式都从当前 Herdr theme token 取色。切换亮/暗主题时，当前预览和编辑器会自动重载（保留草稿）——不是固定深色。
+
+<p align="center"><img src="docs/screenshots/themes.webp" width="780" alt="Herdr Files Studio follows dark and light themes"></p>
 
 ## 安装
 

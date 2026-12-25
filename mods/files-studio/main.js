@@ -3267,7 +3267,6 @@ export default class Files extends View {
       });
       if (mode && this.mode !== mode) this.mode = mode;
     });
-    cx.notify();
   }
 
   render(cx) {
