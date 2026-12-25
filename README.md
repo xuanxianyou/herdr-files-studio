@@ -173,7 +173,7 @@ mods/files-studio/
   mod.json          place none + link_handlers（file 规则）
   design-core.js    纯函数：语义语法色、文件类型色、Markdown fence/标题/HTML 回退解析、标签 LRU/关闭、截断/编码提示
   perf-core.js      纯函数：大文件闸门阈值、Markdown/CSV 预算、字节格式化、图片并发池 runBounded、缓存上限
-  math-core.js      纯函数：Markdown 公式解析、TeX 清洗、Unicode 行内回退、PNG 尺寸、数学快检/行内尺寸
+  math-core.js      纯函数：Markdown 公式解析、TeX 清洗、Unicode 行内回退、PNG 尺寸、数学快检/行内尺寸、磁盘公式缓存索引/manifest/清理
   math-kit.js       matplotlib mathtext 批量渲染脚本（Python）
   selection-core.js 纯函数：选区行列映射、Ask-agent 提示词、目标终端选择
   edit-core.js      纯函数：BOM/草稿持久化/可编辑原因/窄冲突判定、自动保存 gating、标签 dirty 标记、目录跳转 token、路径归一化与解析
@@ -184,7 +184,7 @@ mods/project-search/
   main.js           search & replace overlay 视图
   search-core.js    search-core.js 的镜像（Herdr mod 不能跨目录 import）
   mod.json          overlay 默认尺寸
-tests/               node:test（当前 90 个测试通过）；scripts/perf-bench.mjs 基准
+tests/               node:test（当前 94 个测试通过）；scripts/perf-bench.mjs 基准
 ```
 
 `mods/project-search/search-core.js` 必须与 `mods/files-studio/search-core.js` 保持同步
@@ -253,8 +253,12 @@ tests/               node:test（当前 90 个测试通过）；scripts/perf-ben
 - 搜索的 500 条是显示上限，不是确认/替换上限；大仓库搜索（尤其无 rg 的 grep 回退）
   可能慢，执行未装 mod 的 `herdr-app check` 时也不会真正跑 UI。
 - **Markdown 公式**：简单段落中的行内 `$...$` / `\(...\)` 与块级 `$$...$$` / `\[...\]` **共用同一个
-  后台 Python 批量 matplotlib mathtext 调用**渲染为透明 PNG（`appHome()/data/files-studio/math-*.png`，
-  192dpi；不阻塞 Markdown 首屏，见上）。简单段落用 `flex-wrap` 文本片段 + 行内公式图片排在同一行并随面板宽度换行，图片按
+  后台 Python 批量 matplotlib mathtext 调用**渲染为透明 PNG（`appHome()/data/files-studio/math-<key>-<tone>-<ts>.png`，
+  192dpi；不阻塞 Markdown 首屏，见上）。**磁盘级公式缓存**：每次渲染先查内存 `mathCache`，未命中则扫描
+  缓存目录按内容 key 选择最新的有效 PNG（校验 PNG 签名/宽高，损坏文件跳过并删除）；命中时直接显示，
+  **不启动 Python**，跨 app 重启/mod 重载/重新打开文档都有效。`.math-cache.json` 记录 last-used 时间，
+  清理时公式 PNG 单独保留最多 400 个（按 last-used 保护最近复用的旧时间戳文件），普通图片/PDF staging
+  仍保留 80 个；只有未命中或文件损坏时才运行 Python 并回填缓存。简单段落用 `flex-wrap` 文本片段 + 行内公式图片排在同一行并随面板宽度换行，图片按
   正文字号缩放（约 15px）并像块级公式一样限宽；文本片段保留 strong/em/链接/行内代码的 HTML 样式
   与可选中/链接点击选区，标点紧贴公式时不额外加空格。列表/表格/引用等复杂块与标题仍用 Unicode
   近似回退（希腊字母、上下标、分数、√、∑/∫ 等）；行内公式超过 40 个时其余回退 Unicode（横幅提示）。

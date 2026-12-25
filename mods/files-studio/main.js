@@ -9,7 +9,7 @@ import {
   splitMarkdownBlocks, delimiterOf, parseDelimited, columnWidths,
   flattenJson, flattenJsonLimited, jsonContainers, toggleJsonDeep,
   fileKind, extOf, hashString, resolveMarkdownImage, parseSvgSize, parseSipsSize,
-  fitImageSize, clampTable, pdfOsascriptArgs, stagedTimestamp,
+  fitImageSize, clampTable, pdfOsascriptArgs,
 } from "./preview-core.js";
 import { PDF_JXA } from "./pdf-kit.js";
 import {
@@ -31,8 +31,10 @@ import {
   IMAGE_LOAD_CONCURRENCY, MARKDOWN_CACHE_MAX, runBounded,
 } from "./perf-core.js";
 import {
-  parseMarkdownMath, replaceMathWithUnicode, sanitizeTex, mathCacheKey, pngSize, mayContainMath,
+  parseMarkdownMath, replaceMathWithUnicode, sanitizeTex, mathCacheKey, mayContainMath,
   MAX_MATH_BLOCKS, MAX_INLINE_MATH, MAX_MATH_TEX_CHARS, MATH_DPI, MATH_FONT_SIZE, inlineMathDisplaySize,
+  MATH_DISK_KEEP, MATH_MANIFEST_NAME, mathDiskName, indexMathDiskFiles, mathEntryFromPng,
+  findDiskMathEntry, parseMathManifest, trimMathManifest, planStagedCleanup,
 } from "./math-core.js";
 import { MATH_PY } from "./math-kit.js";
 import {
@@ -202,6 +204,8 @@ export default class Files extends View {
     this.largeFile = null; this.approvedLargePath = null;
     this.encodingWarning = 0; this.emptyFile = false; this.logFile = false;
     this.mathCache = new Map(); this.mathPython = null;
+    this.mathDiskIndex = null; this.mathManifest = null; this.mathManifestDirty = false;
+    this.stageCleanup = null;
     this.markdownCache = new Map();
     this.selection = null; this.selectionGen = 0; this.selectionBusy = false;
     this.agentSeq = 0; this.agentBusy = false; this.agentClipboard = null;
@@ -243,7 +247,7 @@ export default class Files extends View {
     // A fresh link request set just before layout.show/select mounts this view
     // must be consumed; an older project-search request stays ignored as before.
     this.lastOpenNonce = isFreshLinkRequest(pendingOpen) ? null : (pendingOpen?.nonce ?? null);
-    if (!checking()) this.cleanStaged();
+    if (!checking()) this.stageCleanup = this.cleanStaged();
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
     cx.timer.every(250, cx => this.pollTextSelection(cx));
@@ -1210,16 +1214,48 @@ export default class Files extends View {
     cx.notify();
   }
 
+  async loadMathManifest() {
+    if (this.mathManifest) return this.mathManifest;
+    let raw = null;
+    try { raw = await fs.readFile(`${stageDir()}/${MATH_MANIFEST_NAME}`, "utf8"); } catch { raw = null; }
+    this.mathManifest = parseMathManifest(raw);
+    return this.mathManifest;
+  }
+
+  async saveMathManifest() {
+    if (!this.mathManifestDirty) return;
+    try {
+      const dir = stageDir();
+      await fs.mkdir(dir, { recursive: true }).catch(() => {});
+      this.mathManifest = trimMathManifest(this.mathManifest);
+      await fs.writeFile(`${dir}/${MATH_MANIFEST_NAME}`, JSON.stringify({ version: 1, entries: this.mathManifest }));
+      this.mathManifestDirty = false;
+    } catch { /* manifest is only a cache hint */ }
+  }
+
+  async ensureMathDiskIndex(force = false) {
+    if (this.mathDiskIndex && !force) return this.mathDiskIndex;
+    if (this.stageCleanup) {
+      try { await this.stageCleanup; } catch { /* best effort */ }
+      this.stageCleanup = null;
+    }
+    const names = await fs.readdir(stageDir()).catch(() => []);
+    this.mathDiskIndex = indexMathDiskFiles(names);
+    return this.mathDiskIndex;
+  }
+
   async cleanStaged() {
     if (checking()) return;
     try {
       const dir = stageDir();
       const names = await fs.readdir(dir).catch(() => []);
-      const staged = names.map((name) => ({ name, ts: stagedTimestamp(name) })).filter((x) => x.ts !== null);
-      if (staged.length <= STAGE_KEEP) return;
-      staged.sort((a, b) => b.ts - a.ts);
-      const cutoff = staged[STAGE_KEEP - 1].ts;
-      for (const x of staged) if (x.ts < cutoff) await fs.unlink(`${dir}/${x.name}`).catch(() => {});
+      const manifest = await this.loadMathManifest();
+      // Formula PNGs have their own (larger) retention ordered by last-used
+      // manifest time, so ordinary image staging cannot evict a reused cache.
+      const remove = planStagedCleanup(names, {
+        keepStaged: STAGE_KEEP, keepMath: MATH_DISK_KEEP, lastUsed: manifest,
+      });
+      for (const name of remove) await fs.unlink(`${dir}/${name}`).catch(() => {});
     } catch { /* cache cleanup is best-effort */ }
   }
 
@@ -1619,6 +1655,37 @@ export default class Files extends View {
       return line.slice(0, 160) || "formula unavailable";
     };
     const unique = new Map();
+    const dir = stageDir();
+    const manifest = await this.loadMathManifest();
+    let manifestDirty = false;
+    // Update last-used at most once a minute per formula; cleanup reads this so
+    // recently reused old-timestamp PNGs stay out of eviction.
+    const rememberDiskKey = (key) => {
+      const now = Date.now();
+      if (!(manifest[key] >= now - 60000)) { manifest[key] = now; manifestDirty = true; }
+    };
+    // Disk cache lookup: reuse an existing valid PNG for this formula key
+    // across restarts/reloads without starting Python. Corrupt/stale files are
+    // skipped (and removed) so a missing runtime can never produce a broken image.
+    const diskEntry = async (key) => {
+      const index = await this.ensureMathDiskIndex();
+      const info = await findDiskMathEntry(
+        index, key,
+        (name) => fs.readFile(`${dir}/${name}`),
+        async (name) => {
+          await fs.unlink(`${dir}/${name}`).catch(() => {});
+          this.mathDiskIndex = null;
+        },
+      );
+      if (!info) return null;
+      const entry = { name: info.name, rel: `${STAGE_REL}/${info.name}`, width: info.width, height: info.height };
+      if (this.mathCache) {
+        if (this.mathCache.size >= 200) this.mathCache.delete(this.mathCache.keys().next().value);
+        this.mathCache.set(key, entry);
+      }
+      rememberDiskKey(key);
+      return entry;
+    };
     let displayCount = 0, inlineCount = 0;
     for (const block of blocks) {
       if (block.type === "math-inline") {
@@ -1633,21 +1700,30 @@ export default class Files extends View {
       if (!clean) { block.error = "empty formula"; continue; }
       const key = mathCacheKey(clean, color, dpi);
       const cached = this.mathCache?.get(key);
-      if (cached && await fs.access(`${stageDir()}/${cached.name}`).then(() => true, () => false)) {
+      if (cached && await fs.access(`${dir}/${cached.name}`).then(() => true, () => false)) {
         block.rel = cached.rel; block.width = cached.width; block.height = cached.height;
+        rememberDiskKey(key);
+        continue;
+      }
+      if (cached) this.mathCache.delete(key);
+      const disk = await diskEntry(key);
+      if (disk) {
+        block.rel = disk.rel; block.width = disk.width; block.height = disk.height;
         continue;
       }
       block._clean = clean;
       if (!unique.has(key)) unique.set(key, { key, clean, blocks: [] });
       unique.get(key).blocks.push(block);
     }
-    if (!unique.size) return;
+    if (!unique.size) {
+      if (manifestDirty) await this.saveMathManifest();
+      return;
+    }
     const list = [...unique.values()];
-    const dir = stageDir();
     await fs.mkdir(dir, { recursive: true }).catch(() => {});
     const ts = Date.now();
     const items = list.map((entry, index) => {
-      const name = `math-${entry.key}-${tone}-${ts + index}.png`;
+      const name = mathDiskName(entry.key, tone, ts, index);
       entry.name = name;
       return { index, name, tex: entry.clean, color, dpi, fontsize: MATH_FONT_SIZE };
     });
@@ -1688,15 +1764,16 @@ export default class Files extends View {
         }
         try {
           const bytes = await fs.readFile(`${dir}/${entry.name}`);
-          const size = pngSize(bytes);
-          if (!size) throw new Error("cannot read PNG dimensions");
+          const info = mathEntryFromPng(entry.name, bytes);
+          if (!info) throw new Error("cannot read PNG dimensions");
           const rel = `${STAGE_REL}/${entry.name}`;
-          const width = Math.max(1, Math.ceil(size.width / 2));
-          const height = Math.max(1, Math.ceil(size.height / 2));
+          const { width, height } = info;
           if (this.mathCache) {
             if (this.mathCache.size >= 200) this.mathCache.delete(this.mathCache.keys().next().value);
             this.mathCache.set(entry.key, { name: entry.name, rel, width, height });
           }
+          rememberDiskKey(entry.key);
+          this.mathDiskIndex = null;
           for (const block of entry.blocks) { block.rel = rel; block.width = width; block.height = height; block.error = null; }
         } catch (e) {
           const reason = shortErr(e);
@@ -1708,6 +1785,7 @@ export default class Files extends View {
       for (const entry of list) for (const block of entry.blocks) block.error = reason;
     } finally {
       await fs.unlink(specPath).catch(() => {});
+      if (manifestDirty) await this.saveMathManifest();
     }
   }
 

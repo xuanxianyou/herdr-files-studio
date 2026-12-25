@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {
   parseMarkdownMath, sanitizeTex, texToUnicode, replaceMathWithUnicode,
   mathCacheKey, pngSize, MATH_DPI, inlineMathDisplaySize, MAX_INLINE_MATH, mayContainMath,
+  MATH_DISK_KEEP, mathDiskName, parseMathDiskName, mathEntryFromPng, indexMathDiskFiles,
+  findDiskMathEntry, parseMathManifest, trimMathManifest, planStagedCleanup,
 } from "../mods/files-studio/math-core.js";
 import {
   lineColumnAt, selectionFromRange, selectionLineCount, absolutePath,
@@ -156,4 +158,98 @@ test("mayContainMath is a cheap gate that never rejects real math delimiters", (
   assert.equal(mayContainMath("inline \\(a+b\\)"), true);
   assert.equal(mayContainMath("display \\[c\\]"), true);
   assert.equal(mayContainMath("price $5"), true); // false positive is fine; parser rejects it
+});
+
+const fakePng = (width, height) => {
+  const bytes = new Uint8Array(24);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width); view.setUint32(20, height);
+  return bytes;
+};
+
+test("disk math cache names, indexing and PNG validation", () => {
+  assert.equal(MATH_DISK_KEEP, 400);
+  const name = mathDiskName("abc123", "dark", 1700000000000, 2);
+  assert.equal(name, "math-abc123-dark-1700000000002.png");
+  assert.deepEqual(parseMathDiskName(name), { name, key: "abc123", tone: "dark", ts: 1700000000002 });
+  assert.equal(parseMathDiskName("img-deadbeef-1700000000000.png"), null);
+  assert.equal(parseMathDiskName("math-abc-dark-123.png"), null);
+  assert.equal(parseMathDiskName("math-abc-dark-1700000000000.png.bak"), null);
+
+  const index = indexMathDiskFiles([
+    "math-k1-dark-1700000000100.png",
+    "math-k1-light-1700000000300.png",
+    "math-k2-dark-1700000000000.png",
+    "img-x-1700000000000.png",
+    "mathspec-1700000000000.json",
+  ]);
+  assert.deepEqual([...index.keys()].sort(), ["k1", "k2"]);
+  assert.deepEqual(index.get("k1").map((x) => x.name), [
+    "math-k1-light-1700000000300.png",
+    "math-k1-dark-1700000000100.png",
+  ]);
+  assert.equal(index.get("k2").length, 1);
+
+  const info = mathEntryFromPng("m.png", fakePng(81, 41));
+  assert.deepEqual(info, { name: "m.png", width: 41, height: 21 });
+  assert.equal(mathEntryFromPng("m.png", new Uint8Array(24)), null);
+  assert.equal(mathEntryFromPng("m.png", fakePng(0, 20)), null);
+});
+
+test("staged cleanup keeps math cache separate and protects recently used files", () => {
+  const names = [
+    "img-a-1600000000000.png",
+    "img-b-1700000000000.png",
+    "pdf-c-1700000000001.png",
+    "math-old-dark-1500000000000.png",
+    "math-new-light-1690000000000.png",
+    "math-new-dark-1700000000002.png",
+    ".math-cache.json",
+  ];
+  // Without a manifest, the old math file is evicted when keeping 2.
+  const basic = planStagedCleanup(names, { keepStaged: 1, keepMath: 2 });
+  assert.ok(basic.includes("img-a-1600000000000.png"));
+  assert.ok(basic.includes("math-old-dark-1500000000000.png"));
+  assert.ok(!basic.includes("math-new-light-1690000000000.png"));
+  assert.ok(!basic.includes("math-new-dark-1700000000002.png"));
+  assert.ok(!basic.includes(".math-cache.json"));
+  // A recently used old formula is protected by the manifest last-used time.
+  const protectedPlan = planStagedCleanup(names, {
+    keepStaged: 1, keepMath: 2, lastUsed: { old: 1700000000005 },
+  });
+  assert.ok(!protectedPlan.includes("math-old-dark-1500000000000.png"));
+  assert.ok(protectedPlan.includes("math-new-light-1690000000000.png"));
+  // Math files don't consume the ordinary staged-file budget.
+  const mathOnly = Array.from({ length: 5 }, (_, i) => `math-k${i}-dark-${1700000000000 + i}.png`);
+  assert.deepEqual(planStagedCleanup(mathOnly, { keepStaged: 1, keepMath: 5 }), []);
+  assert.equal(planStagedCleanup(mathOnly, { keepStaged: 1, keepMath: 4 }).length, 1);
+});
+
+test("math last-used manifest parsing is safe and bounded", () => {
+  assert.deepEqual(parseMathManifest("{bad"), {});
+  assert.deepEqual(parseMathManifest("null"), {});
+  assert.deepEqual(parseMathManifest('{"entries":[]}'), {});
+  assert.deepEqual(parseMathManifest('{"entries":{"a":1700,"b":"nope","c":0,"d":1701}}'), { a: 1700, d: 1701 });
+  const trimmed = trimMathManifest({ a: 100, b: 300, c: 200 }, 2);
+  assert.deepEqual(trimmed, { b: 300, c: 200 });
+});
+
+test("disk math lookup skips corrupt files and picks the newest valid PNG", async () => {
+  const index = indexMathDiskFiles([
+    "math-k-dark-1700000000200.png",
+    "math-k-dark-1700000000100.png",
+  ]);
+  const removed = [];
+  const hit = await findDiskMathEntry(index, "k", async (name) => (
+    name.includes("0200") ? new Uint8Array(24) : fakePng(61, 21)
+  ), async (name) => { removed.push(name); });
+  assert.equal(hit.name, "math-k-dark-1700000000100.png");
+  assert.equal(hit.key, "k");
+  assert.equal(hit.width, 31);
+  assert.equal(hit.height, 11);
+  assert.deepEqual(removed, ["math-k-dark-1700000000200.png"]);
+  // Unreadable candidates are skipped; no hit means the caller renders anew.
+  assert.equal(await findDiskMathEntry(index, "k", async () => { throw new Error("gone"); }), null);
+  assert.equal(await findDiskMathEntry(index, "missing", async () => fakePng(10, 10)), null);
 });

@@ -1,7 +1,7 @@
 // Pure Markdown math helpers: math delimiter parsing, TeX sanitising,
 // Unicode inline fallback conversion, cache key and PNG size reading.
 // No Herdr/DOM imports, so node --test covers them directly.
-import { hashString } from "./preview-core.js";
+import { hashString, stagedTimestamp } from "./preview-core.js";
 
 export const MAX_MATH_BLOCKS = 30;
 export const MAX_INLINE_MATH = 40;
@@ -299,6 +299,124 @@ export function replaceMathWithUnicode(text) {
     else out += texToUnicode(token.tex);
   }
   return out;
+}
+
+export const MATH_DISK_KEEP = 400;
+export const MATH_MANIFEST_LIMIT = 1000;
+export const MATH_MANIFEST_NAME = ".math-cache.json";
+
+/** Timestamped PNG name for a rendered formula (matches stagedTimestamp cleanup). */
+export function mathDiskName(key, tone, ts, index = 0) {
+  const safeTone = tone === "light" ? "light" : "dark";
+  return `math-${key}-${safeTone}-${Number(ts) + (Number(index) || 0)}.png`;
+}
+
+/** Parse a formula cache filename; null for images/PDFs/other staged files. */
+export function parseMathDiskName(name) {
+  const text = String(name ?? "");
+  const m = /^math-([0-9a-z]+)-(light|dark)-(\d{13})\.png$/i.exec(text);
+  if (!m) return null;
+  return { name: text, key: m[1], tone: m[2], ts: Number(m[3]) };
+}
+
+/** Validate a cached PNG and return the stored display dimensions (half 192dpi). */
+export function mathEntryFromPng(name, bytes) {
+  const size = pngSize(bytes);
+  if (!size) return null;
+  return {
+    name,
+    width: Math.max(1, Math.ceil(size.width / 2)),
+    height: Math.max(1, Math.ceil(size.height / 2)),
+  };
+}
+
+/** Group cached math filenames by formula key, newest timestamp first. */
+export function indexMathDiskFiles(names) {
+  const index = new Map();
+  for (const raw of names ?? []) {
+    const parsed = parseMathDiskName(raw);
+    if (!parsed) continue;
+    const list = index.get(parsed.key) ?? [];
+    list.push(parsed);
+    index.set(parsed.key, list);
+  }
+  for (const list of index.values()) {
+    list.sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name));
+  }
+  return index;
+}
+
+/**
+ * Pick the newest valid cached PNG for a formula key. Corrupt files are skipped
+ * (and optionally removed) so a bad leftover never surfaces as a broken image.
+ */
+export async function findDiskMathEntry(index, key, readBytes, removeInvalid = null) {
+  for (const candidate of index?.get?.(key) ?? []) {
+    try {
+      const bytes = await readBytes(candidate.name);
+      const info = mathEntryFromPng(candidate.name, bytes);
+      if (!info) {
+        if (removeInvalid) await removeInvalid(candidate.name);
+        continue;
+      }
+      return { ...candidate, ...info };
+    } catch { /* vanished/unreadable candidate; try the next one */ }
+  }
+  return null;
+}
+
+/** Parse the small last-used manifest; corrupt/old data falls back to {}. */
+export function parseMathManifest(raw) {
+  let parsed;
+  try { parsed = JSON.parse(String(raw ?? "")); } catch { return {}; }
+  const entries = parsed && typeof parsed === "object" ? parsed.entries : null;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(entries)) {
+    const n = Number(value);
+    if (key && Number.isFinite(n) && n > 0) out[key] = n;
+  }
+  return out;
+}
+
+/** Keep the manifest bounded to the most recently used keys. */
+export function trimMathManifest(entries, limit = MATH_MANIFEST_LIMIT) {
+  const pairs = Object.entries(entries ?? {})
+    .map(([key, value]) => [key, Number(value)])
+    .filter(([key, value]) => key && Number.isFinite(value) && value > 0)
+    .sort((a, b) => b[1] - a[1]);
+  return Object.fromEntries(pairs.slice(0, Math.max(1, Number(limit) || 1)));
+}
+
+/**
+ * Decide which staged files to delete. Formula PNGs are kept in a separate
+ * (larger) pool, ordered by manifest last-used time then filename timestamp,
+ * so a recently reused old formula is not evicted by ordinary image staging.
+ */
+export function planStagedCleanup(names, { keepStaged = 80, keepMath = MATH_DISK_KEEP, lastUsed = {} } = {}) {
+  const math = [], other = [];
+  for (const raw of names ?? []) {
+    const parsed = parseMathDiskName(raw);
+    if (parsed) {
+      const used = Number(lastUsed?.[parsed.key]);
+      math.push({ name: parsed.name, ts: Math.max(parsed.ts, Number.isFinite(used) ? used : 0) });
+      continue;
+    }
+    const ts = stagedTimestamp(raw);
+    if (ts !== null) other.push({ name: raw, ts });
+  }
+  const remove = [];
+  const prune = (list, keep) => {
+    const cap = Math.max(0, Number(keep) || 0);
+    if (list.length <= cap) return;
+    list.sort((a, b) => b.ts - a.ts || a.name.localeCompare(b.name));
+    if (cap === 0) { for (const item of list) remove.push(item.name); return; }
+    const cutoff = list[cap - 1].ts;
+    for (const item of list) if (item.ts < cutoff) remove.push(item.name);
+  };
+  prune(math, keepMath);
+  prune(other, keepStaged);
+  return remove;
 }
 
 /** Cache key for a rendered formula (TeX + color + dpi). */
