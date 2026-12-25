@@ -5,6 +5,7 @@ import {
   MAX_OPEN_TABS, fileAccentToken, syntaxPalette, fenceInfo, splitFencedCode,
   fenceHeight, lineCount, closeTabTarget, trimOpenFiles,
   markdownInlineRuns, inlineMathFallbackHtml,
+  VIEW_MODES, defaultViewMode, modeChoices,
 } from "../mods/files-studio/design-core.js";
 
 const THEME = {
@@ -163,4 +164,19 @@ test("inline math runs keep markdown constructs atomic and split text for wrap",
 test("inline math fallback HTML escapes and styles Unicode roughly like strong", () => {
   assert.equal(inlineMathFallbackHtml("E = mc^2"), "<strong>E = mc²</strong>");
   assert.equal(inlineMathFallbackHtml("x < y"), "<strong>x &lt; y</strong>");
+});
+
+test("Markdown defaults to Source and toolbar lists Source before Preview", () => {
+  assert.deepEqual(VIEW_MODES.markdown, ["source", "preview"]);
+  assert.equal(defaultViewMode("markdown"), "source");
+  assert.deepEqual(modeChoices("markdown"), [["source", "Source"], ["preview", "Preview"]]);
+  // Other kinds keep their existing defaults / order.
+  assert.equal(defaultViewMode("csv"), "table");
+  assert.equal(defaultViewMode("json"), "tree");
+  assert.equal(defaultViewMode("code"), "source");
+  assert.equal(defaultViewMode("unknown"), "source");
+  assert.deepEqual(modeChoices("csv"), [["table", "Table"], ["source", "Source"]]);
+  assert.deepEqual(modeChoices("json"), [["tree", "Tree"], ["source", "Source"]]);
+  assert.equal(modeChoices("code"), null);
+  assert.equal(modeChoices("image"), null);
 });

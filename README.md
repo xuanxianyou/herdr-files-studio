@@ -36,7 +36,7 @@
 
 | 文件 | 预览 |
 |---|---|
-| Markdown `.md .markdown .mdx` | 排版渲染（Charter 衬线阅读字体、彩色标题/更舒展的行距和居中阅读列/表格/代码块/列表）；本地与远程图片内嵌；`Preview` / `Source` 切换 |
+| Markdown `.md .markdown .mdx` | **默认 `Source`**（可立即编辑/保存）；点击 `Preview` 才切到排版渲染（Charter 衬线阅读字体、彩色标题/更舒展的行距和居中阅读列/表格/代码块/列表）；本地与远程图片内嵌 |
 | 图片 `.png .jpg .jpeg .gif .webp .svg .bmp .ico .tiff .tif .avif` | 按比例适配面板，工具栏显示像素尺寸；本地文件和远程文件（远程上限 4 MiB）暂存后通过 `image()` 显示 |
 | CSV / TSV | 表格（表头、行号、横向滚动）；`Table` / `Source` 切换 |
 | JSON | 可折叠树；`Expand all` / `Collapse` / `Source`；非法 JSON 自动回退原文并显示解析错误 |
@@ -46,6 +46,10 @@
 | 二进制/超大 | 显示错误提示，不会让面板卡死 |
 
 **Source** / 代码模式使用可编辑 `EditorState`（截断、大文件、无效 UTF‑8、日志保持只读）；Markdown 源码还额外配了 heading / strong / emphasis / code / quote / list / link 的语法色。
+Markdown 工具栏顺序为 `Source` / `Preview`，新打开默认 `Source`：这样打开大 Markdown 不会在后台启动
+Preview 专用工作（fence EditorState、图片 staging、Python 公式渲染）；只有点击 `Preview` 才准备这些内容
+（`startMarkdownAsync` 只触发一次，Source↔Preview 来回切换不重复启动）。之前手动选过 `Preview` 的
+context 恢复 / `keepMode` Reload 仍保留 Preview；Source 中 auto-save 后切 Preview 会按需重新载入磁盘内容。
 
 预览左上角 `←` 回到当前文件所在的文件夹（展开并高亮它）；工具栏 **Reload** 重新读当前文件。
 从检索结果进入 Markdown / CSV / JSON / SVG 时会自动切到能定位行的 Source 视图。
@@ -184,7 +188,7 @@ mods/project-search/
   main.js           search & replace overlay 视图
   search-core.js    search-core.js 的镜像（Herdr mod 不能跨目录 import）
   mod.json          overlay 默认尺寸
-tests/               node:test（当前 94 个测试通过）；scripts/perf-bench.mjs 基准
+tests/               node:test（当前 95 个测试通过）；scripts/perf-bench.mjs 基准
 ```
 
 `mods/project-search/search-core.js` 必须与 `mods/files-studio/search-core.js` 保持同步

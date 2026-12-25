@@ -22,7 +22,7 @@ import {
   lineCount, closeTabTarget, trimOpenFiles,
   formatCount, invalidUtf8Count, truncationNotice, encodingWarningText,
   headingThemeKey, splitMarkdownHeadingsLimited, markdownInlineToHtml, isSimpleMarkdownParagraph,
-  markdownInlineRuns, inlineMathFallbackHtml,
+  markdownInlineRuns, inlineMathFallbackHtml, VIEW_MODES, defaultViewMode, modeChoices,
 } from "./design-core.js";
 import { isLogPath, tokenizeLogLine, logTokenThemeKey } from "./log-core.js";
 import {
@@ -126,10 +126,6 @@ const SOFT_WRAP_KEY = "files-studio.soft-wrap.v1";
 const STAGE_KEEP = 80;
 const CSV_ROWS = 500, CSV_COLS = 30, JSON_ROWS = 1500;
 const PDF_FIRST = 6, PDF_BATCH = 6, PDF_WIDTH = 900;
-const MODES = {
-  markdown: ["preview", "source"], csv: ["table", "source"], json: ["tree", "source"],
-  image: ["image"], pdf: ["pdf"], code: ["source"],
-};
 const stageDir = () => `${appHome()}/${STAGE_REL}`;
 const clipText = (text) => text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + "\n… (file truncated)" : text;
 const errText = (error, fallback) => {
@@ -220,6 +216,7 @@ export default class Files extends View {
     this.autoSaveTimer = null; this.autoSaveBlocked = false;
     this.softWrap = this.readPref(SOFT_WRAP_KEY, false);
     this.docStale = false;
+    this.markdownAsyncMeta = null;
     this.loadedRaw = null; this.loadedClean = null; this.loadedBom = ""; this.emptyEditing = false;
     this.customRoot = null; this.baseRoot = null; this.dirNotice = null; this.dirFocused = false;
     this.dirSyncing = false;
@@ -300,6 +297,7 @@ export default class Files extends View {
     const watch = this.context?.watch;
     if (watch?.pending) watch.pending.cancel?.();
     this.context = null;
+    this.markdownAsyncMeta = null;
     this.markdownCache?.clear?.();
     try { await localStorage.flush?.(); } catch { /* storage unavailable */ }
   }
@@ -1375,6 +1373,7 @@ export default class Files extends View {
     const prevMode = this.mode;
     this.autoSaveBlocked = false;
     this.docStale = false;
+    this.markdownAsyncMeta = null;
     this.releaseEditor();
     this.releaseFenceEditors();
     this.cleanupDocTemp();
@@ -1400,10 +1399,10 @@ export default class Files extends View {
     this.clearSelectionState(); this.selectionKey = null;
     this.rememberTab(path);
     const context = this.context, root = this.root, on = this.on;
-    const kind = fileKind(path), ext = extOf(path), modes = MODES[kind] || ["source"];
+    const kind = fileKind(path), ext = extOf(path), modes = VIEW_MODES[kind] || ["source"];
     this.fileKind = kind;
     this.logFile = isLogPath(path);
-    this.mode = opts.keepMode && modes.includes(prevMode) ? prevMode : modes[0];
+    this.mode = opts.keepMode && modes.includes(prevMode) ? prevMode : defaultViewMode(kind);
     if (typeof opts.mode === "string" && modes.includes(opts.mode)) this.mode = opts.mode;
     const target = opts.line != null && Number.isFinite(Number(opts.line))
       ? { line: Number(opts.line), column: Number(opts.column) || 1, length: Number(opts.length) || 0 }
@@ -1503,12 +1502,16 @@ export default class Files extends View {
           if (cached) {
             this.markdownCache.delete(cacheId);
             this.markdownCache.set(cacheId, prepared);
+            prepared.asyncStarted = true;
           } else {
             prepared = this.prepareMarkdown(clean, path, root, on);
             if (prepared && cacheId && prepared._cacheable) prepared._cacheId = cacheId;
           }
           if (!prepared || !this.isCurrent(token, path, context)) return;
           this.doc = prepared;
+          this.markdownAsyncMeta = cached ? null : {
+            doc: prepared, root, on, context, token, path, cacheId: prepared._cacheId ?? null,
+          };
           if (this.mode === "source") {
             this.makeEditor("markdown", active ? active.value : (editableBase ? clean : prepared.text), "markdown", {
               editable: editableBase, baseline: active ? active.baseline : clean,
@@ -1517,9 +1520,10 @@ export default class Files extends View {
             }, cx);
             if (active && active.baselineRaw !== text) this.saveNotice = conflictNotice;
           } else this.buildFenceEditors(prepared);
-          if (!cached) {
-            this.startMarkdownAsync(prepared,
-              { root, on, context, token, path, cacheId: prepared._cacheId ?? null }, cx);
+          // Markdown defaults to Source; preview-only async work (formula PNGs,
+          // image staging) starts only when the user actually views Preview.
+          if (!cached && this.mode !== "source") {
+            this.startMarkdownAsync(prepared, this.markdownAsyncMeta, cx);
           }
         } else if (kind === "csv") {
           const active = editableBase ? dirtyDraft : null;
@@ -1820,7 +1824,8 @@ export default class Files extends View {
   // Start progressive Markdown work after the doc is already painted:
   // bounded-concurrency image staging and background formula rendering.
   startMarkdownAsync(doc, meta, cx) {
-    if (!doc) return;
+    if (!doc || doc.asyncStarted) return;
+    doc.asyncStarted = true;
     const { root, on, context, token, path, cacheId } = meta;
     const current = () => this.isCurrent(token, path, context) && this.doc === doc;
     if (doc.imageTasks?.length) {
@@ -1872,6 +1877,15 @@ export default class Files extends View {
       });
     }
     this.maybeFinishMarkdown(doc, cacheId);
+  }
+
+  // Called when switching an already-loaded Markdown doc from Source to
+  // Preview (or back): starts pending preview work once, never duplicates it.
+  startPreviewWork(doc, cx) {
+    if (!doc || doc.asyncStarted) return;
+    const meta = this.markdownAsyncMeta;
+    if (!meta || meta.doc !== doc) return;
+    this.startMarkdownAsync(doc, meta, cx);
   }
 
   prepareMarkdown(text, path, root, on) {
@@ -1996,7 +2010,7 @@ export default class Files extends View {
       mathPending, mathDone: !mathPending,
       imagesPending: imageTasks.length, imagesDone: imageTasks.length === 0,
       imageTasks, ready: !mathPending && imageTasks.length === 0,
-      _cacheable: imageTasks.length === 0,
+      asyncStarted: false, _cacheable: imageTasks.length === 0,
     };
   }
 
@@ -2099,6 +2113,7 @@ export default class Files extends View {
       }
     }
     this.mode = mode;
+    if (kind === "markdown" && mode !== "source" && doc) this.startPreviewWork(doc, cx);
     cx.notify();
   }
 
@@ -2423,10 +2438,7 @@ export default class Files extends View {
     const count = siblings.index >= 0
       ? `${siblings.index + 1} / ${siblings.files.length}`
       : siblings.pending ? "…" : siblings.files.length ? `– / ${siblings.files.length}` : "";
-    const modes = this.emptyFile || this.largeFile ? null
-      : kind === "markdown" ? [["preview", "Preview"], ["source", "Source"]]
-      : kind === "csv" ? [["table", "Table"], ["source", "Source"]]
-      : kind === "json" ? [["tree", "Tree"], ["source", "Source"]] : null;
+    const modes = this.emptyFile || this.largeFile ? null : modeChoices(kind);
     let info = "";
     if (kind === "image" && doc && !doc.error) {
       const ext = (doc.ext || extOf(this.file)).toUpperCase();

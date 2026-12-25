@@ -7,6 +7,29 @@ import { parseMarkdownMath, texToUnicode } from "./math-core.js";
 
 export const MAX_OPEN_TABS = 10;
 
+/** Supported view modes per file kind, default first (Markdown starts in Source). */
+export const VIEW_MODES = {
+  markdown: ["source", "preview"],
+  csv: ["table", "source"],
+  json: ["tree", "source"],
+  image: ["image"],
+  pdf: ["pdf"],
+  code: ["source"],
+};
+
+/** Default mode for a freshly opened file kind. */
+export function defaultViewMode(kind) {
+  return (VIEW_MODES[kind] ?? VIEW_MODES.code)[0];
+}
+
+/** Toolbar mode buttons in display order; null when the kind has no switcher. */
+export function modeChoices(kind) {
+  if (kind === "markdown") return [["source", "Source"], ["preview", "Preview"]];
+  if (kind === "csv") return [["table", "Table"], ["source", "Source"]];
+  if (kind === "json") return [["tree", "Tree"], ["source", "Source"]];
+  return null;
+}
+
 const JS_LIKE = new Set(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]);
 
 /** Theme token name used for a file's accent dot/icon (resolved by the caller). */
