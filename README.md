@@ -188,7 +188,7 @@ mods/project-search/
   main.js           search & replace overlay 视图
   search-core.js    search-core.js 的镜像（Herdr mod 不能跨目录 import）
   mod.json          overlay 默认尺寸
-tests/               node:test（当前 95 个测试通过）；scripts/perf-bench.mjs 基准
+tests/               node:test（当前 96 个测试通过）；scripts/perf-bench.mjs 基准
 ```
 
 `mods/project-search/search-core.js` 必须与 `mods/files-studio/search-core.js` 保持同步
