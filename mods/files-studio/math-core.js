@@ -3,8 +3,6 @@
 // No Herdr/DOM imports, so node --test covers them directly.
 import { hashString, stagedTimestamp } from "./preview-core.js";
 
-export const MAX_MATH_BLOCKS = 30;
-export const MAX_INLINE_MATH = 40;
 export const MAX_MATH_TEX_CHARS = 4000;
 export const MATH_DPI = 192;
 export const MATH_FONT_SIZE = 15;

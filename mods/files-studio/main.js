@@ -32,7 +32,7 @@ import {
 } from "./perf-core.js";
 import {
   parseMarkdownMath, replaceMathWithUnicode, sanitizeTex, mathCacheKey, mayContainMath,
-  MAX_MATH_BLOCKS, MAX_INLINE_MATH, MAX_MATH_TEX_CHARS, MATH_DPI, MATH_FONT_SIZE, inlineMathDisplaySize,
+  MAX_MATH_TEX_CHARS, MATH_DPI, MATH_FONT_SIZE, inlineMathDisplaySize,
   MATH_DISK_KEEP, MATH_MANIFEST_NAME, mathDiskName, indexMathDiskFiles, mathEntryFromPng,
   findDiskMathEntry, parseMathManifest, trimMathManifest, planStagedCleanup,
 } from "./math-core.js";
@@ -1690,15 +1690,7 @@ export default class Files extends View {
       rememberDiskKey(key);
       return entry;
     };
-    let displayCount = 0, inlineCount = 0;
     for (const block of blocks) {
-      if (block.type === "math-inline") {
-        inlineCount++;
-        if (inlineCount > MAX_INLINE_MATH) { block.error = `more than ${MAX_INLINE_MATH} inline formulas`; continue; }
-      } else {
-        displayCount++;
-        if (displayCount > MAX_MATH_BLOCKS) { block.error = `more than ${MAX_MATH_BLOCKS} formulas`; continue; }
-      }
       if ((block.tex ?? "").length > MAX_MATH_TEX_CHARS) { block.error = `formula too long (${formatCount(block.tex.length)} chars)`; continue; }
       const clean = sanitizeTex(block.tex);
       if (!clean) { block.error = "empty formula"; continue; }
@@ -1966,7 +1958,6 @@ export default class Files extends View {
       }
     }
     const inlineBlocks = [], mathBlocks = [];
-    let limitedMath = false, inlineCount = 0;
     if (hasMath) {
       // Simple paragraphs get real inline formula images via flex-wrap runs;
       // complex blocks/headings keep the Unicode fallback path.
@@ -1983,13 +1974,7 @@ export default class Files extends View {
           if (token.type === "inline") {
             pushText();
             const math = { type: "math-inline", tex: token.tex, raw: token.raw, rel: null, width: 0, height: 0, error: null };
-            if (inlineCount < MAX_INLINE_MATH) {
-              inlineCount++;
-              inlineBlocks.push(math);
-            } else {
-              math.error = `inline math limit (${MAX_INLINE_MATH})`;
-              limitedMath = true;
-            }
+            inlineBlocks.push(math);
             segments.push({ type: "math", math });
           } else if (token.type === "display") {
             textBuf += token.raw;
@@ -2006,7 +1991,7 @@ export default class Files extends View {
     const mathPending = mathBlocks.length > 0;
     return {
       kind: "markdown", text: display, blocks: parts, images, truncated, limited, limitedImages,
-      limitedMath, inlineFallback: 0, inlineBlocks, mathBlocks,
+      inlineFallback: 0, inlineBlocks, mathBlocks,
       mathPending, mathDone: !mathPending,
       imagesPending: imageTasks.length, imagesDone: imageTasks.length === 0,
       imageTasks, ready: !mathPending && imageTasks.length === 0,
@@ -2568,10 +2553,6 @@ export default class Files extends View {
     if (this.doc?.kind === "markdown" && this.doc.limited && this.mode !== "source") {
       const imageNote = this.doc.limitedImages ? ` and ${MAX_MARKDOWN_IMAGES} images` : "";
       parts.push(this.banner(t, `Preview limited — showing ${this.doc.blocks.length} blocks${imageNote}; switch to Source for the full Markdown`, "warn"));
-    }
-    if (this.doc?.kind === "markdown" && this.doc.limitedMath && this.mode !== "source") {
-      const more = this.doc.limitedMath ? `; remaining formulas use Unicode fallback` : "";
-      parts.push(this.banner(t, `Math limited — showing up to ${MAX_INLINE_MATH} inline formulas${more}`, "warn"));
     }
     if (this.doc?.kind === "markdown" && this.doc.inlineFallback > 0 && this.mode !== "source") {
       parts.push(this.banner(t, `Inline math fallback — ${this.doc.inlineFallback} formula${this.doc.inlineFallback === 1 ? "" : "s"} shown as Unicode`, "warn"));

@@ -265,10 +265,10 @@ tests/               node:test（当前 95 个测试通过）；scripts/perf-ben
   仍保留 80 个；只有未命中或文件损坏时才运行 Python 并回填缓存。简单段落用 `flex-wrap` 文本片段 + 行内公式图片排在同一行并随面板宽度换行，图片按
   正文字号缩放（约 15px）并像块级公式一样限宽；文本片段保留 strong/em/链接/行内代码的 HTML 样式
   与可选中/链接点击选区，标点紧贴公式时不额外加空格。列表/表格/引用等复杂块与标题仍用 Unicode
-  近似回退（希腊字母、上下标、分数、√、∑/∫ 等）；行内公式超过 40 个时其余回退 Unicode（横幅提示）。
+  近似回退（希腊字母、上下标、分数、√、∑/∫ 等）；所有公式都渲染，不再按数量截断；只有单个公式过长（4000 字符）或渲染失败时才回退 Unicode/错误卡片。
   公式渲染依赖本机 Python + matplotlib（优先 `~/miniconda3/bin/python3`，再试 `python3`/Homebrew/
   系统路径）；缺失或单个公式非法/超复杂时行内公式回退为加粗 Unicode、块级显示 “Formula unavailable”
-  卡片与源码并给出提示，不崩溃。单文档最多 30 个块级公式、40 个行内公式、单公式 4000 字符；
+  卡片与源码并给出提示，不崩溃。单公式 4000 字符；
   行内代码、围栏代码和 `\$` 转义/明显货币写法不解析；Source 始终保留原文。
 - **选中 → Ask agent**：打开文件后可在行内文本区（Markdown Preview/标题/HTML 回退）或源码/代码/日志（`EditorState` 选择每 250ms 轻量轮询，日志点击行）选中内容；文件底部出现 `N lines selected · Ask agent →` 操作条。`Ask agent` 生成 `Files Studio selection — path (lines a–b)` + `Path: /abs/path:line:col` + 自动加长围栏代码块（防选区含 ```）；Markdown 块选区标为 `block lines`（若内容映射不到范围则只给路径+引文）；选区最多 100 行 / 8000 字符，超出附带截断说明。点击后：复制上下文到剪贴板 → `run("pane.focus", {terminal})` 聚焦同一 tab 的 agent 终端（优先最近聚焦）→ 等待后 `run("terminal.paste", {})` 粘贴到输入框，**不发送 Enter**，用户继续输入指令；若之前剪贴板是文本会在粘贴后恢复，否则保留上下文并提示；没有 agent 终端时显示错误并 toast。切换文件/模式/关闭会清理选区状态，不泄漏到其他文件。粘贴期间按钮禁用并显示 `Filling…`（双击不会重复粘贴）；剪贴板只在仍等于本次 prompt 且本次运行仍是最新时恢复，用户中途复制的新内容不会被覆盖。
 

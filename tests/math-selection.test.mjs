@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   parseMarkdownMath, sanitizeTex, texToUnicode, replaceMathWithUnicode,
-  mathCacheKey, pngSize, MATH_DPI, inlineMathDisplaySize, MAX_INLINE_MATH, mayContainMath,
+  mathCacheKey, pngSize, MATH_DPI, inlineMathDisplaySize, mayContainMath,
   MATH_DISK_KEEP, mathDiskName, parseMathDiskName, mathEntryFromPng, indexMathDiskFiles,
   findDiskMathEntry, parseMathManifest, trimMathManifest, planStagedCleanup,
 } from "../mods/files-studio/math-core.js";
@@ -143,7 +143,6 @@ test("clipboard restore only rewrites the clipboard when it still holds our prom
 });
 
 test("inline math display scales with text size and caps long formulas", () => {
-  assert.equal(MAX_INLINE_MATH, 40);
   // 20px em at 192dpi/2: 15px text -> 0.75 scale.
   assert.deepEqual(inlineMathDisplaySize(80, 40, 15, 600), { width: 60, height: 30 });
   assert.deepEqual(inlineMathDisplaySize(80, 40, 16, 600), { width: 64, height: 32 });
