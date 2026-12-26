@@ -2,7 +2,8 @@
 // file-list normalization and persisted recent-file bookkeeping.
 // No Herdr/DOM imports, so node --test covers them directly.
 
-export const MAX_QUICK_FILES = 4000;
+export const QUICK_FIRST_PAGE = 4000;
+export const MAX_QUICK_FILES = 100000;
 export const MAX_QUICK_RESULTS = 40;
 export const MAX_RECENT_PER_ROOT = 30;
 export const MAX_RECENT_ROOTS = 40;
@@ -278,4 +279,13 @@ export function rankQuickFiles(files, rawQuery, { recent = [], limit = MAX_QUICK
     return a.path.localeCompare(b.path);
   });
   return { parsed, results: rows.slice(0, cap), total: rows.length };
+}
+
+/** Move a Quick Open selection with wrap-around at both ends. */
+export function cycleQuickIndex(current, delta, count) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  if (n === 0) return 0;
+  const at = Number.isInteger(current) ? current : 0;
+  const step = Number.isFinite(Number(delta)) ? Math.trunc(Number(delta)) : 0;
+  return ((at + step) % n + n) % n;
 }

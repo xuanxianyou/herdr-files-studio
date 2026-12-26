@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
-  MAX_QUICK_FILES, MAX_QUICK_RESULTS, MAX_RECENT_PER_ROOT, MAX_RECENT_ROOTS,
+  QUICK_FIRST_PAGE, MAX_QUICK_FILES, MAX_QUICK_RESULTS, MAX_RECENT_PER_ROOT, MAX_RECENT_ROOTS,
   rgFilesArgs, findFilesArgs, normalizeQuickFiles, parseQuickQuery,
   quickRecentKey, parseQuickRecent, recordQuickRecent, recentPathsFor,
-  matchQuickTerm, rankQuickFiles,
+  matchQuickTerm, rankQuickFiles, cycleQuickIndex,
 } from "../mods/files-studio/quick-open-core.js";
 
 test("parseQuickQuery extracts :line / :line:column only when positive", () => {
@@ -45,7 +46,8 @@ test("file listing args and normalization include dotfiles, skip VCS dirs, cap o
   assert.deepEqual(capped.files, ["a", "b", "c"]);
   assert.equal(capped.truncated, true);
   assert.equal(capped.total, 5);
-  assert.equal(MAX_QUICK_FILES, 4000);
+  assert.equal(QUICK_FIRST_PAGE, 4000);
+  assert.equal(MAX_QUICK_FILES, 100000);
 });
 
 test("recent store is per root+machine, bounded and tolerant of bad json", () => {
@@ -155,4 +157,20 @@ test("ranking: recent then basename exact/stem/tokens then path, with bounded re
   assert.ok(ranked.total >= 2);
   assert.equal(rankQuickFiles(files, "no-such-zzz").results.length, 0);
   assert.equal(rankQuickFiles([], "x").total, 0);
+});
+
+
+test("Quick Open overlay keeps the same pure helper copy as Files", () => {
+  const a = readFileSync(new URL("../mods/files-studio/quick-open-core.js", import.meta.url), "utf8");
+  const b = readFileSync(new URL("../mods/files-quick-open/quick-open-core.js", import.meta.url), "utf8");
+  assert.equal(b, a);
+});
+
+
+test("Quick Open selection wraps in both directions at the ends", () => {
+  assert.equal(cycleQuickIndex(0, -1, 4), 3);
+  assert.equal(cycleQuickIndex(3, 1, 4), 0);
+  assert.equal(cycleQuickIndex(1, 1, 4), 2);
+  assert.equal(cycleQuickIndex(0, 1, 1), 0);
+  assert.equal(cycleQuickIndex(0, 1, 0), 0);
 });

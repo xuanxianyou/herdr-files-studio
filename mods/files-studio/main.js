@@ -53,10 +53,7 @@ import {
 import {
   isFreshLinkRequest, linkTarget, relativeIfInside,
 } from "./link-core.js";
-import {
-  MAX_QUICK_FILES, MAX_QUICK_RESULTS, rgFilesArgs, findFilesArgs, normalizeQuickFiles,
-  parseQuickQuery, parseQuickRecent, recordQuickRecent, recentPathsFor, rankQuickFiles,
-} from "./quick-open-core.js";
+import { parseQuickRecent, recordQuickRecent, recentPathsFor } from "./quick-open-core.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -202,7 +199,6 @@ export default class Files extends View {
     this.loadToken = 0; this.size = null; this.mode = null; this.fileKind = null; this.doc = null;
     this.loadingFile = false; this.fileError = null;
     this.treeScroll = VirtualListScrollHandle.new();
-    this.quickScroll = ScrollHandle.new();
     this.mdScroll = ScrollHandle.new();
     this.tabsScroll = ScrollHandle.new(); this.tabsScrolledKey = null;
     this.outlineOpen = this.readPref(OUTLINE_KEY, true); this.outlineActive = null; this.outlineJump = null;
@@ -234,8 +230,6 @@ export default class Files extends View {
     this.softWrap = this.readPref(SOFT_WRAP_KEY, false);
     this.docStale = false;
     this.markdownAsyncMeta = null;
-    this.quickOpen = null; this.quickQuery = ""; this.quickFocused = false;
-    this.quickScanToken = 0; this.quickFileCache = new Map();
     this.quickRecent = this.loadQuickRecent();
     this.loadedRaw = null; this.loadedClean = null; this.loadedBom = ""; this.emptyEditing = false;
     this.customRoot = null; this.baseRoot = null; this.dirNotice = null; this.dirFocused = false;
@@ -259,23 +253,6 @@ export default class Files extends View {
       // Keep the typed path visible while an unsaved guard waits on a jump.
       if (!this.isPendingDirJump()) this.syncDirInput();
       cx.notify();
-    });
-    this.quickInput = InputState.new({ placeholder: "Go to file… (path:line)" });
-    this.quickInput.on("change", (_e, cx) => {
-      if (!this.quickOpen) return;
-      this.quickOpen.query = this.quickInput.value();
-      this.quickOpen.selected = 0;
-      this.refreshQuickResults(this.quickOpen, true);
-      cx.notify();
-    });
-    this.quickInput.on("submit", (_e, cx) => {
-      if (this.quickOpen) this.chooseQuickIndex(this.quickOpen.selected ?? 0, cx);
-    });
-    this.quickInput.on("focus", (_e, cx) => {
-      if (!this.quickFocused) { this.quickFocused = true; cx.notify(); }
-    });
-    this.quickInput.on("blur", (_e, cx) => {
-      if (this.quickFocused) { this.quickFocused = false; cx.notify(); }
     });
     this.outlineInput = InputState.new({ placeholder: "Filter sections…" });
     this.outlineInput.on("change", (_e, cx) => {
@@ -334,11 +311,7 @@ export default class Files extends View {
     try { this.mdScroll?.release(); } catch { /* already released */ }
     try { this.tabsScroll?.release(); } catch { /* already released */ }
     try { this.logScroll?.release(); } catch { /* already released */ }
-    this.quickOpen = null;
-    this.quickScanToken = (this.quickScanToken || 0) + 1;
-    try { this.quickInput?.release(); } catch { /* already released */ }
     try { this.outlineInput?.release(); } catch { /* already released */ }
-    try { this.quickScroll?.release(); } catch { /* already released */ }
     this.clearSelectionState();
     this.selectionKey = null;
     try { this.dirInput?.release(); } catch { /* already released */ }
@@ -1418,16 +1391,10 @@ export default class Files extends View {
 
   async _show(path, cx, opts = {}) {
     const token = (this.loadToken = (this.loadToken || 0) + 1);
-    if (this.quickOpen) {
-      this.closeQuickOpen(null, { restoreFocus: false });
-      try { this.handle.focus(); } catch { /* root focus best effort */ }
-    }
     const prevMode = this.mode;
     this.autoSaveBlocked = false;
     this.docStale = false;
     this.markdownAsyncMeta = null;
-    this.quickOpen = null; this.quickQuery = ""; this.quickFocused = false;
-    this.quickScanToken = 0; this.quickFileCache = new Map();
     this.quickRecent = this.loadQuickRecent();
     this.releaseEditor();
     this.releaseFenceEditors();
@@ -2326,30 +2293,6 @@ export default class Files extends View {
   onRootKey(e, cx) {
     const ks = String(e.keystroke ?? "");
     const key = e.key;
-    if (this.quickOpen) {
-      if (key === "escape" || ks === "escape") {
-        cx.stop_propagation();
-        this.closeQuickOpen(cx);
-        return;
-      }
-      if (key === "down" || key === "up") {
-        cx.stop_propagation();
-        this.moveQuickSelection(key === "down" ? 1 : -1, cx);
-        return;
-      }
-      if (key === "enter" || ks === "enter") {
-        cx.stop_propagation();
-        this.chooseQuickIndex(this.quickOpen.selected ?? 0, cx);
-        return;
-      }
-      if (ks === "cmd-o" || ks === "ctrl-o") {
-        cx.stop_propagation();
-        try { this.quickInput.focus(); } catch { /* gone */ }
-        return;
-      }
-      // The picker owns the keyboard while open; don't trigger Files shortcuts.
-      return;
-    }
     if ((ks === "cmd-o" || ks === "ctrl-o") && this.root) {
       cx.stop_propagation();
       this.openQuickOpen(cx);
@@ -2370,7 +2313,7 @@ export default class Files extends View {
     }
   }
 
-  // --- Quick Open (Cmd/Ctrl+O, in-view overlay) -----------------------------
+  // --- Quick Open (Cmd/Ctrl+O, centered dialog) -----------------------------
 
   loadQuickRecent() {
     let raw = null;
@@ -2393,283 +2336,13 @@ export default class Files extends View {
 
   openQuickOpen(cx) {
     if (!cx || !this.root) return;
-    if (this.quickOpen) {
-      try { this.quickInput.focus(); } catch { /* gone */ }
-      cx.notify();
-      return;
-    }
-    const rootFocused = Boolean(this.handle?.is_focused?.());
-    const returnTo = !rootFocused && this.code ? "editor" : "root";
-    this.quickQuery = "";
-    try { this.quickInput.set_value(""); } catch { /* unavailable */ }
-    const session = {
-      root: this.root, on: this.on ?? null, context: this.context,
-      query: "", parsed: parseQuickQuery(""), files: [], filesLoaded: false,
-      loading: false, error: null, notice: null, truncated: false,
-      results: [], total: 0, selected: 0, returnTo, scanToken: 0,
-    };
-    this.quickOpen = session;
-    try { this.quickInput.focus(); } catch { /* focus best effort */ }
-    // The overlay input is mounted by the next render; refocus once after it mounts.
-    cx.timer.after(20, () => {
-      if (this.quickOpen === session) {
-        try { this.quickInput.focus(); } catch { /* gone */ }
-      }
+    // localStorage is scoped to the mod copy, so hand the recent paths to the
+    // dialog explicitly (same root+machine list that Files already persists).
+    const recentFiles = recentPathsFor(this.quickRecent, this.root, this.on ?? null).slice(0, 30);
+    openOverlay({
+      mod: "files-quick-open", kind: "dialog", width: 980, height: 700,
+      props: { root: this.root, on: this.on ?? null, recentFiles },
     });
-    this.refreshQuickResults(session, true);
-    this.startQuickScan(session, cx);
-    cx.notify();
-  }
-
-  restoreQuickFocus(target) {
-    if (target === "editor" && this.code) {
-      try { this.code.focus(); return; } catch { /* editor may be gone */ }
-    }
-    try { this.handle.focus(); } catch { /* root focus best effort */ }
-  }
-
-  closeQuickOpen(cx, { restoreFocus = true } = {}) {
-    const session = this.quickOpen;
-    if (!session) return;
-    this.quickOpen = null;
-    this.quickScanToken = (this.quickScanToken || 0) + 1;
-    this.quickFocused = false;
-    try { this.quickInput.blur(); } catch { /* already blurred */ }
-    try { this.quickInput.set_value(""); } catch { /* released */ }
-    if (restoreFocus) this.restoreQuickFocus(session.returnTo);
-    if (cx?.notify) cx.notify();
-  }
-
-  refreshQuickResults(session, resetSelection = false) {
-    if (!session) return;
-    const recent = recentPathsFor(this.quickRecent, session.root, session.on);
-    const candidates = session.filesLoaded ? session.files : recent;
-    const ranked = rankQuickFiles(candidates, session.query, { recent, limit: MAX_QUICK_RESULTS });
-    session.parsed = ranked.parsed;
-    session.results = ranked.results;
-    session.total = ranked.total;
-    if (resetSelection || !session.results.length) session.selected = 0;
-    else session.selected = Math.max(0, Math.min(session.results.length - 1, session.selected ?? 0));
-  }
-
-  revealQuickSelected() {
-    const q = this.quickOpen;
-    if (!q || !q.results.length) return;
-    try { this.quickScroll.scroll_to_item(q.selected ?? 0); } catch { /* layout settling */ }
-  }
-
-  moveQuickSelection(delta, cx) {
-    const q = this.quickOpen;
-    if (!q) return;
-    const n = q.results.length;
-    if (!n) return;
-    const at = Number.isInteger(q.selected) ? q.selected : 0;
-    q.selected = Math.max(0, Math.min(n - 1, at + delta));
-    this.revealQuickSelected();
-    cx.notify();
-  }
-
-  async listQuickFiles(root, on) {
-    const limit = MAX_QUICK_FILES;
-    const cap = String(limit + 1);
-    const rgArgs = rgFilesArgs();
-    const findArgs = findFilesArgs();
-    const rgSh = 'limit=$1; shift; if ! command -v rg >/dev/null 2>&1; then exit 127; fi; rg "$@" | head -n "$limit"';
-    const findSh = 'limit=$1; shift; if ! command -v find >/dev/null 2>&1; then exit 127; fi; find "$@" | head -n "$limit"';
-    const stderrOf = (r) => String(r?.stderr ?? "").trim();
-    const parse = (stdout) => normalizeQuickFiles(stdout, limit);
-    try {
-      const r = await exec("sh", ["-c", rgSh, "quick-open-files", cap, ...rgArgs], { cwd: root, on, timeout: 10000 });
-      if (r.code === 0) {
-        if (!String(r.stdout ?? "").trim() && stderrOf(r)) throw new Error(stderrOf(r));
-        return parse(r.stdout);
-      }
-      if (r.code !== 127) throw new Error(stderrOf(r) || `rg failed (exit code ${r.code})`);
-      const f = await exec("sh", ["-c", findSh, "quick-open-files", cap, ...findArgs], { cwd: root, on, timeout: 10000 });
-      if (f.code === 0) return parse(f.stdout);
-      if (f.code === 127) throw new Error("rg and find are not available on this machine");
-      throw new Error(stderrOf(f) || `find failed (exit code ${f.code})`);
-    } catch (e) {
-      const message = errText(e, "Cannot list files");
-      if (!/cannot start sh|program not found|not found/i.test(message)) throw e;
-      // No usable sh: direct argv fallback (output still bounded after read).
-      let r = null;
-      try { r = await exec("rg", rgArgs, { cwd: root, on, timeout: 10000 }); } catch { r = null; }
-      if (r && (r.code === 0 || r.code === 1)) return parse(r.stdout);
-      if (r && r.code === 2 && String(r.stdout ?? "").trim()) return parse(r.stdout);
-      try {
-        const f = await exec("find", findArgs, { cwd: root, on, timeout: 10000 });
-        if (f.code === 0) return parse(f.stdout);
-      } catch { /* fall through */ }
-      throw new Error("rg and find are not available on this machine");
-    }
-  }
-
-  startQuickScan(session, cx) {
-    if (!session || this.quickOpen !== session) return;
-    const key = `${session.on ?? ""}\u0000${session.root ?? ""}`;
-    const cached = this.quickFileCache.get(key);
-    if (cached) {
-      session.files = cached.files;
-      session.truncated = cached.truncated;
-      session.filesLoaded = true;
-      this.refreshQuickResults(session);
-    }
-    const ttl = session.on ? 30000 : 8000;
-    if (cached && Date.now() - cached.ts < ttl) {
-      session.loading = false;
-      return;
-    }
-    const token = ++this.quickScanToken;
-    session.scanToken = token;
-    session.loading = true;
-    session.error = null;
-    session.notice = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      let out = null, error = null;
-      try { out = await this.listQuickFiles(session.root, session.on); }
-      catch (e) { error = e; }
-      // A slow/old scan must never overwrite a newer session or scan.
-      if (this.quickOpen !== session || session.scanToken !== token || this.context !== session.context) return;
-      session.loading = false;
-      if (out) {
-        session.files = out.files;
-        session.truncated = out.truncated;
-        session.filesLoaded = true;
-        session.error = null;
-        session.notice = null;
-        this.quickFileCache.set(key, { files: out.files, truncated: out.truncated, ts: Date.now() });
-      } else if (!session.filesLoaded) {
-        session.files = [];
-        session.filesLoaded = true;
-        session.error = errText(error, "Cannot list files");
-      } else {
-        session.notice = `Refresh failed: ${errText(error, "Cannot list files")}`;
-      }
-      this.refreshQuickResults(session);
-      cx.notify();
-    });
-  }
-
-  chooseQuickIndex(index, cx) {
-    const q = this.quickOpen;
-    if (!q) return;
-    if (this.context !== q.context) { this.closeQuickOpen(cx); return; }
-    const row = q.results?.[index];
-    if (!row) return;
-    const parsed = q.parsed ?? parseQuickQuery(q.query);
-    const returnTo = q.returnTo;
-    this.closeQuickOpen(cx, { restoreFocus: false });
-    if (this.file === row.path && parsed.line == null) {
-      this.restoreQuickFocus(returnTo);
-      cx.notify();
-      return;
-    }
-    const opts = parsed.line != null ? { line: parsed.line, column: parsed.column ?? 1 } : {};
-    this.show(row.path, cx, opts);
-    // Keep the keyboard on Files while the selected file loads; :line targets
-    // focus the editor through the existing selectTarget path.
-    this.restoreQuickFocus("root");
-  }
-
-  quickEmptyText(q) {
-    if (q.error) return q.error;
-    if (q.loading && !q.filesLoaded) return "Scanning files…";
-    if (!q.filesLoaded) return "Scanning files…";
-    const parsed = q.parsed ?? parseQuickQuery(q.query);
-    if (parsed.text) return "No matching files";
-    if (!q.files.length) return "This folder has no files";
-    return "Type a file name or path to open";
-  }
-
-  quickStatusText(q) {
-    if (q.error) return q.error;
-    if (q.notice) return q.notice;
-    const parsed = q.parsed ?? parseQuickQuery(q.query);
-    if (!parsed.text) {
-      if (q.results.length) {
-        let text = `Recent · ${q.results.length}`;
-        if (q.truncated) text += ` · file list limited to ${MAX_QUICK_FILES}`;
-        if (q.loading) text += " · scanning…";
-        return text;
-      }
-      if (q.loading || !q.filesLoaded) return "Scanning files…";
-      if (!q.files.length) return "This folder has no files";
-      return "Type a file name or path…";
-    }
-    if (!q.total) return q.loading && !q.filesLoaded ? "Scanning files…" : "No matching files";
-    let text = `${q.total} match${q.total === 1 ? "" : "es"}`;
-    if (q.total > q.results.length) text += ` · showing first ${q.results.length}`;
-    if (q.truncated) text += ` · file list limited to ${MAX_QUICK_FILES}`;
-    if (q.loading) text += " · scanning…";
-    return text;
-  }
-
-  quickHighlight(text, ranges, normalColor, matchColor, size, medium = false) {
-    const source = String(text ?? "");
-    const list = Array.isArray(ranges) ? ranges : [];
-    if (!list.length) {
-      return h_flex().w_full().min_w(0).overflow_hidden().text_size(size)
-        .when(medium, (el) => el.font_medium())
-        .child(div().truncate().text_color(normalColor).child(source));
-    }
-    const children = [];
-    let pos = 0;
-    for (const [start, end] of list) {
-      const a = Math.max(pos, Math.min(source.length, start));
-      const b = Math.max(a, Math.min(source.length, end));
-      if (a > pos) children.push(div().flex_none().text_color(normalColor).child(source.slice(pos, a)));
-      if (b > a) children.push(div().flex_none().text_color(matchColor).font_semibold().child(source.slice(a, b)));
-      pos = b;
-    }
-    if (pos < source.length) children.push(div().flex_none().text_color(normalColor).child(source.slice(pos)));
-    return h_flex().w_full().min_w(0).overflow_hidden().items_center().text_size(size)
-      .when(medium, (el) => el.font_medium()).children(children);
-  }
-
-  quickRow(row, index, t, q, parsed) {
-    const selected = q.selected === index;
-    const target = parsed?.line != null ? `:${parsed.line}${parsed.column != null ? `:${parsed.column}` : ""}` : "";
-    const nameLine = this.quickHighlight(row.name, row.nameRanges, t.foreground, t.accent, 12.5, true);
-    const pathLine = row.dir ? this.quickHighlight(row.path, row.pathRanges, t.dim, t.accent, 10.5, false) : null;
-    return h_flex().id(`files-quick-row-${index}`).w_full().h(42).flex_none().px(10).gap(7).items_center().rounded(6)
-      .when(selected, (el) => el.bg(t.selected))
-      .cursor_pointer().hover((s) => s.bg(selected ? t.selected : t.hover))
-      .on_click((_e, cx) => { cx.stop_propagation(); this.chooseQuickIndex(index, cx); })
-      .child(svg("mods/files-studio/file.svg").size(13).flex_none().text_color(t[fileAccentToken(row.path)] ?? t.muted))
-      .child(v_flex().flex_1().min_w(0).gap(0).justify_center()
-        .child(nameLine)
-        .when(Boolean(pathLine), (el) => el.child(pathLine)))
-      .when(Boolean(target), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(target)));
-  }
-
-  quickOpenOverlay(t) {
-    const q = this.quickOpen;
-    if (!q) return null;
-    const parsed = q.parsed ?? parseQuickQuery(q.query);
-    const rows = q.results.map((row, index) => this.quickRow(row, index, t, q, parsed));
-    const listH = Math.min(Math.max(q.results.length, 1), 7) * 42 + 6;
-    const status = this.quickStatusText(q);
-    const statusColor = q.error ? t.blocked
-      : (q.notice || q.truncated || q.total > q.results.length) ? t.ansi3 : t.dim;
-    const hint = parsed.text ? "↑↓ select · Enter open · Esc close" : "↑↓ recent · Enter open · Esc close";
-    return v_flex().id("files-quick-backdrop").absolute().inset_0().items_center().pt(34).px(8)
-      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.closeQuickOpen(cx); })
-      .child(v_flex().id("files-quick-open").w_full().max_w(520).rounded(10).overflow_hidden()
-        .bg(t.popover).border_1().border_color(this.quickFocused ? t.accent : t.border).shadow_lg()
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(h_flex().id("files-quick-head").h(36).flex_none().px(10).gap(7).items_center().border_b(1).border_color(t.border)
-          .child(svg("mods/files-studio/search.svg").size(13).flex_none().text_color(t.muted))
-          .child(Input.new(this.quickInput).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground))
-          .child(div().flex_none().text_size(10).text_color(t.dim).child(q.on ? `remote · ${q.on}` : "local")))
-        .child(q.results.length
-          ? v_flex().id("files-quick-list").flex_none().h(listH).overflow_y_scrollbar().py(3).track_scroll(this.quickScroll).children(rows)
-          : v_flex().id("files-quick-empty").flex_none().h(64).px(12).items_center().justify_center()
-              .child(div().text_size(12).text_color(q.error ? t.blocked : t.muted).child(this.quickEmptyText(q))))
-        .child(h_flex().id("files-quick-footer").h(26).flex_none().px(10).gap(8).items_center().border_t(1).border_color(t.border)
-          .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(statusColor).child(status))
-          .child(div().flex_none().text_size(10).text_color(t.dim).child(hint))));
   }
 
   openLink(url, cx) {
@@ -3950,6 +3623,5 @@ export default class Files extends View {
         .when(treeRows.length === 0, el => el.child(this.treeEmptyState(t)))
         .when(this.limited, el => el.child(div().px(10).py(6).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.fileView(t, font, cx)))
-      .when(Boolean(this.quickOpen), el => el.child(this.quickOpenOverlay(t)));
   }
 }
