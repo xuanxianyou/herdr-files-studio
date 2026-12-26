@@ -2903,28 +2903,22 @@ export default class Files extends View {
         .child(this.navButton(t, "files-json-collapse", "−", { tip: "Collapse all", onClick: (_e, cx) => { if (this.doc) { this.doc.expanded = new Set(); cx.notify(); } } }));
     }
     const infoColor = this.file ? (t[fileAccentToken(this.file)] ?? t.dim) : t.dim;
-    bar = info
-      ? bar.child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(infoColor).child(info))
-      : bar.child(div().flex_1());
+    const fileInfo = this.fileStatus();
+    if (fileInfo) info = fileInfo;
+    if (info) bar = bar.child(sep()).child(div().flex_none().min_w(0).max_w(240).truncate().text_size(11).text_color(infoColor).child(info));
+    bar = bar.child(div().flex_1());
     if (this.file) bar = bar.child(this.sendPathButton(t));
+    // Save is a state, not a permanent button: it appears only while there is
+    // something to save. Auto/Wrap are editing preferences and live in the
+    // status strip below instead of crowding this action row.
     bar = bar
-      .when(Boolean(this.editEditable), (el) => el.child(this.navButton(t, "files-save",
-        this.saving ? "Saving…" : this.editDirty ? "Save ●" : "Save",
+      .when(Boolean(this.editEditable) && (this.editDirty || this.saving), (el) => el.child(this.navButton(t, "files-save",
+        this.saving ? "Saving…" : "Save ●",
         {
           enabled: this.editDirty && !this.saving,
-          tip: this.editDirty ? "Save changes (Cmd/Ctrl+S)" : "No unsaved changes",
+          tip: "Save changes (Cmd/Ctrl+S)",
           onClick: (_e, cx) => this.saveFile(cx),
         })))
-      .when(Boolean(this.editEditable), (el) => el.child(this.toolbarToggle(t, "files-autosave", "Auto",
-        this.autoSave, true,
-        this.autoSave
-          ? (this.autoSaveBlocked ? "Auto-save paused — resolve conflict or save manually" : "Auto-save after 1s idle is on")
-          : "Auto-save is off",
-        (_e, cx) => this.toggleAutoSave(cx))))
-      .when(Boolean(this.code), (el) => el.child(this.toolbarToggle(t, "files-wrap", "Wrap",
-        this.softWrap, true,
-        this.softWrap ? "Soft wrap is on" : "Soft wrap is off",
-        (_e, cx) => this.toggleSoftWrap(cx))))
       .child(this.navButton(t, "files-reload", svg("mods/files-studio/reload.svg").size(14).flex_none(), {
         tip: "Reload file",
         onClick: (_e, cx) => this.reload(cx),
@@ -2985,7 +2979,7 @@ export default class Files extends View {
       .text_color(color).child(text);
   }
 
-  fileView(t, font) {
+  fileView(t, font, cx) {
     const parts = [this.toolbar(t)];
     if (this.pendingAction) parts.push(this.editGuardBar(t));
     if (this.saveNotice && (this.saveNotice.conflict || this.saveNotice.error)) parts.push(this.saveNoticeBar(t));
@@ -3005,14 +2999,14 @@ export default class Files extends View {
     parts.push(this.body(t, font));
     const selection = this.activeSelection();
     if (selection) parts.push(this.selectionBar(t, selection));
-    const status = this.statusStrip(t);
+    const status = this.statusStrip(t, cx);
     if (status) parts.push(status);
     return v_flex().id("files-viewer").flex_1().min_h(0).children(parts);
   }
 
   contentHeight() {
     const total = this.size?.height ?? 520;
-    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 26 + 30 + 20;
+    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 30 + 24;
     return Math.max(100, total - chrome - 24);
   }
 
@@ -3044,7 +3038,7 @@ export default class Files extends View {
     return "";
   }
 
-  statusStrip(t) {
+  statusStrip(t, cx) {
     const text = this.fileStatus();
     if (!text) return null;
     const isLog = this.fileKind === "code" && this.logFile && this.doc?.kind === "log";
@@ -3066,8 +3060,8 @@ export default class Files extends View {
       right = reason;
       if (!reason.startsWith("Read-only")) rightColor = t.ansi3;
     }
-    return h_flex().id("files-status").h(20).flex_none().px(10).gap(8).items_center().border_t(1).border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(text))
+    return h_flex().id("files-status").h(24).flex_none().px(10).gap(6).items_center().border_t(1).border_color(t.border)
+      .child(div().flex_1())
       .when(isLog, (el) => el.child(div().id("files-log-copy").h(18).px(7).flex_none().flex().items_center().rounded(4)
         .cursor_pointer().text_size(10.5).text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -3083,6 +3077,16 @@ export default class Files extends View {
         .flex_none().flex().items_center().rounded(4).cursor_pointer().text_size(10.5).text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Discard edits and restore disk content")
         .on_click((_e, cx) => this.discardEdits(cx)).child("Discard")))
+      .when(editable, (el) => el.child(this.toolbarToggle(t, "files-autosave", "Auto",
+        this.autoSave, true,
+        this.autoSave
+          ? (this.autoSaveBlocked ? "Auto-save paused — resolve conflict or save manually" : "Auto-save after 1s idle is on")
+          : "Auto-save is off",
+        (_e, cx) => this.toggleAutoSave(cx))))
+      .when(Boolean(this.code), (el) => el.child(this.toolbarToggle(t, "files-wrap", "Wrap",
+        this.softWrap, true,
+        this.softWrap ? "Soft wrap is on" : "Soft wrap is off",
+        (_e, cx) => this.toggleSoftWrap(cx))))
       .child(div().flex_none().text_size(9.5).text_color(rightColor).child(right));
   }
 
@@ -3945,7 +3949,7 @@ export default class Files extends View {
           .child(Scrollbar.vertical("files-tree-list").viewport_from_layout().absolute().inset_0())))
         .when(treeRows.length === 0, el => el.child(this.treeEmptyState(t)))
         .when(this.limited, el => el.child(div().px(10).py(6).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(this.fileView(t, font)))
+      .when(Boolean(this.file), el => el.child(this.fileView(t, font, cx)))
       .when(Boolean(this.quickOpen), el => el.child(this.quickOpenOverlay(t)));
   }
 }
