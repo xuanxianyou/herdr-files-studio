@@ -127,7 +127,6 @@ function markdownReadingFont(font, themeTokens = null) {
   mdReadingFontCache = { key, name };
   return name;
 }
-const MD_OUTLINE_PANEL_HEIGHT = 212;
 const MAX_FENCE_EDITORS = 20, MAX_FENCE_LINES = 600;
 const STAGE_REL = "data/files-studio";
 const DRAFT_STORE_KEY = "files-studio.drafts.v1";
@@ -2114,6 +2113,11 @@ export default class Files extends View {
   }
 
   setMode(mode, cx) {
+    if (mode === "preview" && this.mode === "preview" && this.outlineOpen) {
+      this.outlineOpen = false; this.outlineJump = null;
+      cx.notify();
+      return;
+    }
     if (!this.mode || this.mode === mode) return;
     if (this.hasUnsaved()) {
       this.guardNavigation(`switch to ${mode} view`, (ncx) => this._show(this.file, ncx, {
@@ -2781,14 +2785,14 @@ export default class Files extends View {
       .child(label);
   }
 
-  modeButton(t, mode, label) {
-    const active = this.mode === mode;
+  modeButton(t, mode, label, activeOverride = undefined, handler = null) {
+    const active = activeOverride === undefined ? this.mode === mode : activeOverride;
     return div().id(`files-mode-${mode}`).h(22).px(6).flex_none().flex().items_center().justify_center().rounded(4)
       .cursor_pointer().text_size(11.5).text_color(active ? t.foreground : t.muted)
       .when(active, (el) => el.bg(t.selected).font_medium())
       .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .accessibility_label(`${label} view`)
-      .on_click((_e, cx) => this.setMode(mode, cx))
+      .on_click(handler ?? ((_e, cx) => this.setMode(mode, cx)))
       .child(label);
   }
 
@@ -2872,8 +2876,17 @@ export default class Files extends View {
           .truncate().text_size(10.5).text_color(t.dim).child(count)))
         .child(this.navButton(t, "files-next-file", "›", { enabled: canStep, tip: "Next file", onClick: (_e, cx) => this.stepFile(1, cx) })));
     if (modes) {
+      const modeButtons = modes.map(([mode, label]) => this.modeButton(t, mode, label,
+        mode === "preview" && this.outlineOpen ? false : undefined));
+      if (kind === "markdown" && this.mode === "preview") {
+        const outline = this.markdownOutline();
+        if (outline.length) {
+          modeButtons.push(this.modeButton(t, "outline", "Outline", this.outlineOpen,
+            (_e, cx) => this.toggleOutline(cx)));
+        }
+      }
       bar = bar.child(sep()).child(h_flex().h(24).flex_none().p(1).gap(1).rounded(6).border_1().border_color(t.border).bg(t.raised)
-        .children(modes.map(([mode, label]) => this.modeButton(t, mode, label))));
+        .children(modeButtons));
     }
     if (jsonActions) {
       if (!modes) bar = bar.child(sep());
@@ -2882,15 +2895,6 @@ export default class Files extends View {
         .child(this.navButton(t, "files-json-collapse", "−", { tip: "Collapse all", onClick: (_e, cx) => { if (this.doc) { this.doc.expanded = new Set(); cx.notify(); } } }));
     }
     const infoColor = this.file ? (t[fileAccentToken(this.file)] ?? t.dim) : t.dim;
-    if (!this.emptyFile && !this.largeFile && kind === "markdown" && this.mode === "preview") {
-      const outline = this.markdownOutline();
-      if (outline.length) {
-        bar = bar.child(sep()).child(this.toolbarToggle(t, "files-contents", "Contents",
-          this.outlineOpen, true,
-          this.outlineOpen ? "Hide contents" : `Show contents (${outline.length} headings)`,
-          (_e, cx) => this.toggleOutline(cx)));
-      }
-    }
     bar = info
       ? bar.child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(infoColor).child(info))
       : bar.child(div().flex_1());
@@ -2989,9 +2993,6 @@ export default class Files extends View {
     if (this.encodingWarning > 0) {
       parts.push(this.banner(t, encodingWarningText(this.encodingWarning), "warn"));
     }
-    const outline = this.markdownOutline();
-    const outlinePanel = this.outlinePanel(t, outline);
-    if (outlinePanel) parts.push(outlinePanel);
     parts.push(this.body(t, font));
     const selection = this.activeSelection();
     if (selection) parts.push(this.selectionBar(t, selection));
@@ -3002,8 +3003,7 @@ export default class Files extends View {
 
   contentHeight() {
     const total = this.size?.height ?? 520;
-    const outline = this.outlineOpen && this.markdownOutline().length ? MD_OUTLINE_PANEL_HEIGHT : 0;
-    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 26 + 30 + 20 + outline;
+    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 26 + 30 + 20;
     return Math.max(100, total - chrome - 24);
   }
 
@@ -3361,6 +3361,7 @@ export default class Files extends View {
       return this.emptyNote(t, "Source unavailable", baseName(this.file ?? ""));
     }
     if (!this.doc) return this.loadingMsg(t);
+    if (kind === "markdown" && this.outlineOpen) return this.renderOutline(t);
     if (kind === "markdown") return this.renderMarkdown(t, font);
     if (kind === "csv") return this.renderTable(t, font);
     if (kind === "json") return this.renderJson(t, font);
@@ -3493,6 +3494,7 @@ export default class Files extends View {
   toggleOutline(cx) {
     if (!this.markdownOutline().length) return;
     this.outlineOpen = !this.outlineOpen;
+    if (!this.outlineOpen) this.outlineJump = null;
     cx.notify();
   }
 
@@ -3506,29 +3508,23 @@ export default class Files extends View {
     cx.notify();
   }
 
-  outlinePanel(t, outline) {
-    if (!this.outlineOpen || !outline.length) return null;
+  renderOutline(t) {
+    const outline = this.markdownOutline();
     const rows = outline.map((item) => {
       const active = this.outlineActive === item.blockIndex;
       const color = active ? t.foreground : item.level === 1 ? t.foreground : item.level === 2 ? t.muted : t.dim;
-      return h_flex().id(`files-outline-item-${item.blockIndex}`).h(24).w_full().flex_none()
-        .pl(8 + Math.max(0, item.level - 1) * 14).pr(8).gap(6).items_center().rounded(5)
+      return h_flex().id(`files-outline-item-${item.blockIndex}`).h(30).w_full().flex_none()
+        .pl(10 + Math.max(0, item.level - 1) * 16).pr(10).gap(6).items_center().rounded(6)
         .cursor_pointer().hover((s) => s.bg(t.hover))
         .when(active, (el) => el.bg(t.selected))
         .on_click((_e, cx) => this.jumpToOutline(item, cx))
-        .child(div().flex_1().min_w(0).truncate().text_size(item.level === 1 ? 12.5 : item.level === 2 ? 12 : 11.5)
+        .child(div().flex_1().min_w(0).truncate().text_size(item.level === 1 ? 13.5 : 13)
           .when(item.level === 1, (el) => el.font_medium()).text_color(color).child(item.text));
     });
-    return v_flex().id("files-outline").flex_none().mx(8).my(6).rounded(8).bg(t.surface).border_1().border_color(t.border).overflow_hidden()
-      .child(h_flex().h(24).flex_none().px(8).gap(6).items_center()
-        .child(div().flex_1().text_size(10.5).text_color(t.dim).child("CONTENTS"))
-        .child(div().id("files-outline-close").w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4)
-          .cursor_pointer().text_size(12).text_color(t.muted)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .accessibility_label("Close contents")
-          .on_click((_e, cx) => { this.outlineOpen = false; cx.notify(); })
-          .child("×")))
-      .child(v_flex().id("files-outline-list").max_h(174).overflow_y_scrollbar().pb(6).children(rows));
+    return v_flex().id("files-outline").flex_1().min_h(0).overflow_y_scrollbar().py(8).px(10).gap(1)
+      .child(div().h(26).flex_none().px(8).flex().items_center().text_size(10.5).text_color(t.dim)
+        .child(`${outline.length} section${outline.length === 1 ? "" : "s"}`))
+      .children(rows);
   }
 
   renderMathBlock(t, font, block, index) {
