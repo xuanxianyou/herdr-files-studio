@@ -396,14 +396,25 @@ export function inlineMathFallbackHtml(tex) {
   return `<strong>${escapeHtml(texToUnicode(tex))}</strong>`;
 }
 
+// Every Markdown preview re-render asks for the same inline HTML. Keep a
+// bounded memo so scrolling / sidebar actions do not repeat this CPU work.
+const INLINE_HTML_CACHE = new Map();
+const INLINE_HTML_CACHE_MAX = 512;
+
 /** Escape inline Markdown to a tiny HTML fragment (strong/em/code/links). */
 export function markdownInlineToHtml(text) {
   const source = String(text ?? "").trim();
   if (!source) return "";
+  const hit = INLINE_HTML_CACHE.get(source);
+  if (hit !== undefined) {
+    INLINE_HTML_CACHE.delete(source);
+    INLINE_HTML_CACHE.set(source, hit);
+    return hit;
+  }
   const paragraphs = source.split(/\n{2,}/)
     .map((part) => part.split("\n").map((line) => line.trim()).join(" ").trim())
     .filter(Boolean);
-  return paragraphs.map((part) => {
+  const result = paragraphs.map((part) => {
     let html = "";
     for (const token of parseMarkdownMath(part)) {
       if (token.type === "text") html += inlineHtml(token.text);
@@ -411,6 +422,11 @@ export function markdownInlineToHtml(text) {
     }
     return `<span>${html}</span>`;
   }).join("<br>");
+  INLINE_HTML_CACHE.set(source, result);
+  if (INLINE_HTML_CACHE.size > INLINE_HTML_CACHE_MAX) {
+    INLINE_HTML_CACHE.delete(INLINE_HTML_CACHE.keys().next().value);
+  }
+  return result;
 }
 
 function pushPlainAtoms(out, plain) {
@@ -496,8 +512,18 @@ function inlineAtoms(source) {
  * records whitespace between runs, with leading/trailing flags for callers
  * assembling paragraph segments around separate math runs.
  */
+const INLINE_RUNS_CACHE = new Map();
+const INLINE_RUNS_CACHE_MAX = 256;
+
 export function markdownInlineRuns(text, { maxChars = 48 } = {}) {
   const raw = String(text ?? "");
+  const cacheKey = `${maxChars}\u0000${raw}`;
+  const hit = INLINE_RUNS_CACHE.get(cacheKey);
+  if (hit !== undefined) {
+    INLINE_RUNS_CACHE.delete(cacheKey);
+    INLINE_RUNS_CACHE.set(cacheKey, hit);
+    return hit;
+  }
   const leadingSpace = /^\s/.test(raw);
   const trailingSpace = /\s$/.test(raw);
   const source = raw.split(/\r?\n/).map((line) => line.trim()).join(" ").trim();
@@ -542,7 +568,12 @@ export function markdownInlineRuns(text, { maxChars = 48 } = {}) {
     }
   }
   flush();
-  return { runs, leadingSpace, trailingSpace, hasMath };
+  const result = { runs, leadingSpace, trailingSpace, hasMath };
+  INLINE_RUNS_CACHE.set(cacheKey, result);
+  if (INLINE_RUNS_CACHE.size > INLINE_RUNS_CACHE_MAX) {
+    INLINE_RUNS_CACHE.delete(INLINE_RUNS_CACHE.keys().next().value);
+  }
+  return result;
 }
 
 /**

@@ -8,7 +8,7 @@
 
 ## 功能
 
-- **Markdown**：默认进入可编辑的 `Source`；点击 `Preview` 后才渲染。预览跟随 Herdr UI 字体，支持 `Outline` 大纲视图与跳转、代码块 `Copy`、代码语法高亮、图片、表格，以及行内/块级数学公式（matplotlib mathtext，缓存到磁盘）。
+- **Markdown**：默认进入可编辑的 `Source`；点击 `Preview` 后才渲染。预览跟随 Herdr UI 字体，支持可折叠的 `Outline` 侧栏（筛选、点击跳转）、代码块 `Copy`、代码语法高亮、图片、表格，以及行内/块级数学公式（matplotlib mathtext，缓存到磁盘）。
 - **常见文件预览**：图片、CSV/TSV 表格、JSON 树、日志高亮、PDF（macOS PDFKit）。
 - **编辑与保存**：Source / 代码可编辑；`Save`、`Command/Ctrl+S`、dirty tab 标记、可选 `Auto`（1 秒 debounce）和 `Wrap`（软换行）；本地与远端都走 CAS 保存，磁盘被外部修改时不会覆盖，草稿会保留在 localStorage。
 - **快速打开**：`Cmd/Ctrl+O` 模糊查找当前项目的文件名 / 路径（支持 `:行:列`），空输入先显示最近打开；结果复用现有 tab 与 dirty guard。

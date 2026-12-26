@@ -132,6 +132,7 @@ const STAGE_REL = "data/files-studio";
 const DRAFT_STORE_KEY = "files-studio.drafts.v1";
 const AUTOSAVE_KEY = "files-studio.autosave.v1";
 const SOFT_WRAP_KEY = "files-studio.soft-wrap.v1";
+const OUTLINE_KEY = "files-studio.outline.v2";
 const QUICK_RECENT_KEY = "files-studio.quick-recent.v1";
 const STAGE_KEEP = 80;
 const CSV_ROWS = 500, CSV_COLS = 30, JSON_ROWS = 1500;
@@ -204,7 +205,8 @@ export default class Files extends View {
     this.quickScroll = ScrollHandle.new();
     this.mdScroll = ScrollHandle.new();
     this.tabsScroll = ScrollHandle.new(); this.tabsScrolledKey = null;
-    this.outlineOpen = false; this.outlineActive = null; this.outlineJump = null;
+    this.outlineOpen = this.readPref(OUTLINE_KEY, true); this.outlineActive = null; this.outlineJump = null;
+    this.outlineQuery = "";
     this.copiedFence = null; this.copiedFenceGen = 0;
     this.logScroll = VirtualListScrollHandle.new(); this.logSelected = null; this.logScrolledDoc = null;
     this.openFiles = []; this.tabUse = new Map(); this.tabClock = 0;
@@ -275,6 +277,11 @@ export default class Files extends View {
     this.quickInput.on("blur", (_e, cx) => {
       if (this.quickFocused) { this.quickFocused = false; cx.notify(); }
     });
+    this.outlineInput = InputState.new({ placeholder: "Filter sections…" });
+    this.outlineInput.on("change", (_e, cx) => {
+      this.outlineQuery = this.outlineInput.value();
+      cx.notify();
+    });
     const pendingOpen = shared("files-studio.open");
     // A fresh link request set just before layout.show/select mounts this view
     // must be consumed; an older project-search request stays ignored as before.
@@ -330,6 +337,7 @@ export default class Files extends View {
     this.quickOpen = null;
     this.quickScanToken = (this.quickScanToken || 0) + 1;
     try { this.quickInput?.release(); } catch { /* already released */ }
+    try { this.outlineInput?.release(); } catch { /* already released */ }
     try { this.quickScroll?.release(); } catch { /* already released */ }
     this.clearSelectionState();
     this.selectionKey = null;
@@ -1432,7 +1440,8 @@ export default class Files extends View {
     this.file = path; this.fileError = null; this.doc = null; this.fileKind = null;
     this.loadingFile = false; this.mode = null;
     this.highlightPath = null; this.revealRow = null; this.navError = null;
-    this.outlineOpen = false; this.outlineActive = null; this.outlineJump = null;
+    this.outlineActive = null; this.outlineJump = null; this.outlineQuery = "";
+    try { this.outlineInput?.set_value(""); } catch { /* gone */ }
     this.copiedFence = null; this.copiedFenceGen = (this.copiedFenceGen || 0) + 1;
     this.fileTruncated = false; this.fileTotalChars = 0; this.fileTotalLines = 0;
     this.fileKnownBytes = 0; this.fileKnownLines = 0;
@@ -2113,11 +2122,6 @@ export default class Files extends View {
   }
 
   setMode(mode, cx) {
-    if (mode === "preview" && this.mode === "preview" && this.outlineOpen) {
-      this.outlineOpen = false; this.outlineJump = null;
-      cx.notify();
-      return;
-    }
     if (!this.mode || this.mode === mode) return;
     if (this.hasUnsaved()) {
       this.guardNavigation(`switch to ${mode} view`, (ncx) => this._show(this.file, ncx, {
@@ -2139,7 +2143,7 @@ export default class Files extends View {
     this.clearSelectionState(); this.selectionKey = null;
     const kind = this.fileKind, doc = this.doc;
     if (kind !== "markdown" || mode !== "preview") {
-      this.outlineOpen = false; this.outlineActive = null; this.outlineJump = null;
+      this.outlineActive = null; this.outlineJump = null;
     }
     if (mode !== "preview") this.copiedFence = null;
     if (doc && kind === "markdown") {
@@ -2363,11 +2367,6 @@ export default class Files extends View {
       cx.stop_propagation();
       cx.notify();
       return;
-    }
-    if ((e.key === "escape" || ks === "escape") && this.outlineOpen) {
-      this.outlineOpen = false;
-      cx.stop_propagation();
-      cx.notify();
     }
   }
 
@@ -2755,6 +2754,15 @@ export default class Files extends View {
       })))
       .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground).child("Files"))
       .child(path)
+      .when(Boolean(this.file) && this.fileKind === "markdown" && this.mode === "preview" && this.markdownOutline().length > 1,
+        (el) => el.child(div().id("files-outline-toggle").h(24).w(24).flex_none().flex().items_center().justify_center().rounded(6)
+          .cursor_pointer().text_color(this.outlineOpen ? t.foreground : t.muted)
+          .when(this.outlineOpen, (el) => el.bg(t.selected))
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(this.outlineOpen ? "Hide outline" : "Show outline")
+          .accessibility_label(this.outlineOpen ? "Hide outline" : "Show outline")
+          .on_click((_e, cx) => this.toggleOutline(cx))
+          .child(svg("mods/files-studio/outline.svg").size(14).flex_none())))
       .when(Boolean(this.root), (el) => el.child(div().id("files-quick-open-button").h(24).flex_none().flex().items_center().gap(4).px(6).rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Quick open file (Cmd/Ctrl+O)").accessibility_label("Quick open file")
@@ -2818,14 +2826,14 @@ export default class Files extends View {
       .child(label);
   }
 
-  modeButton(t, mode, label, activeOverride = undefined, handler = null) {
-    const active = activeOverride === undefined ? this.mode === mode : activeOverride;
+  modeButton(t, mode, label) {
+    const active = this.mode === mode;
     return div().id(`files-mode-${mode}`).h(22).px(6).flex_none().flex().items_center().justify_center().rounded(4)
       .cursor_pointer().text_size(11.5).text_color(active ? t.foreground : t.muted)
       .when(active, (el) => el.bg(t.selected).font_medium())
       .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .accessibility_label(`${label} view`)
-      .on_click(handler ?? ((_e, cx) => this.setMode(mode, cx)))
+      .on_click((_e, cx) => this.setMode(mode, cx))
       .child(label);
   }
 
@@ -2885,17 +2893,8 @@ export default class Files extends View {
           .truncate().text_size(10.5).text_color(t.dim).child(count)))
         .child(this.navButton(t, "files-next-file", "›", { enabled: canStep, tip: "Next file", onClick: (_e, cx) => this.stepFile(1, cx) })));
     if (modes) {
-      const modeButtons = modes.map(([mode, label]) => this.modeButton(t, mode, label,
-        mode === "preview" && this.outlineOpen ? false : undefined));
-      if (kind === "markdown" && this.mode === "preview") {
-        const outline = this.markdownOutline();
-        if (outline.length) {
-          modeButtons.push(this.modeButton(t, "outline", "Outline", this.outlineOpen,
-            (_e, cx) => this.toggleOutline(cx)));
-        }
-      }
       bar = bar.child(sep()).child(h_flex().h(24).flex_none().p(1).gap(1).rounded(6).border_1().border_color(t.border).bg(t.raised)
-        .children(modeButtons));
+        .children(modes.map(([mode, label]) => this.modeButton(t, mode, label))));
     }
     if (jsonActions) {
       if (!modes) bar = bar.child(sep());
@@ -3371,8 +3370,7 @@ export default class Files extends View {
       return this.emptyNote(t, "Source unavailable", baseName(this.file ?? ""));
     }
     if (!this.doc) return this.loadingMsg(t);
-    if (kind === "markdown" && this.outlineOpen) return this.renderOutline(t);
-    if (kind === "markdown") return this.renderMarkdown(t, font);
+    if (kind === "markdown") return this.renderMarkdownView(t, font);
     if (kind === "csv") return this.renderTable(t, font);
     if (kind === "json") return this.renderJson(t, font);
     if (kind === "image") return this.renderImage(t);
@@ -3493,7 +3491,7 @@ export default class Files extends View {
     return markdownBodyTypography().size;
   }
 
-  // --- Markdown outline / intra-document jump ------------------------------
+  // --- Markdown outline sidebar ---------------------------------------------
 
   markdownOutline() {
     if (this.fileKind !== "markdown" || this.mode !== "preview") return [];
@@ -3501,40 +3499,68 @@ export default class Files extends View {
     return buildMarkdownOutline(this.doc.blocks, { maxLevel: 3 });
   }
 
-  toggleOutline(cx) {
-    if (!this.markdownOutline().length) return;
-    this.outlineOpen = !this.outlineOpen;
-    if (!this.outlineOpen) this.outlineJump = null;
-    cx.notify();
-  }
-
-  jumpToOutline(item, cx) {
-    const doc = this.doc;
-    const target = findOutlineEntry(this.markdownOutline(), item?.blockIndex);
-    if (!doc || !target) return;
-    this.outlineActive = target.blockIndex;
-    this.outlineOpen = false; // free the reading area after jumping
-    this.outlineJump = { doc, file: this.file, token: this.loadToken, childIndex: target.childIndex };
-    cx.notify();
-  }
-
-  renderOutline(t) {
-    const outline = this.markdownOutline();
-    const rows = outline.map((item) => {
-      const active = this.outlineActive === item.blockIndex;
-      const color = active ? t.foreground : item.level === 1 ? t.foreground : item.level === 2 ? t.muted : t.dim;
-      return h_flex().id(`files-outline-item-${item.blockIndex}`).h(30).w_full().flex_none()
-        .pl(10 + Math.max(0, item.level - 1) * 16).pr(10).gap(6).items_center().rounded(6)
-        .cursor_pointer().hover((s) => s.bg(t.hover))
-        .when(active, (el) => el.bg(t.selected))
-        .on_click((_e, cx) => this.jumpToOutline(item, cx))
-        .child(div().flex_1().min_w(0).truncate().text_size(item.level === 1 ? 13.5 : 13)
-          .when(item.level === 1, (el) => el.font_medium()).text_color(color).child(item.text));
+  filteredOutline(outline) {
+    const query = String(this.outlineQuery ?? "").trim().toLowerCase();
+    if (!query) return outline;
+    const words = query.split(/\s+/).filter(Boolean);
+    return outline.filter((item) => {
+      const text = String(item.text ?? "").toLowerCase();
+      return words.every((word) => text.includes(word));
     });
-    return v_flex().id("files-outline").flex_1().min_h(0).overflow_y_scrollbar().py(8).px(10).gap(1)
-      .child(div().h(26).flex_none().px(8).flex().items_center().text_size(10.5).text_color(t.dim)
-        .child(`${outline.length} section${outline.length === 1 ? "" : "s"}`))
-      .children(rows);
+  }
+
+  toggleOutline(cx) {
+    if (this.mode !== "preview" || this.markdownOutline().length < 2) return;
+    this.outlineOpen = !this.outlineOpen;
+    this.outlineJump = null;
+    this.writePref(OUTLINE_KEY, this.outlineOpen);
+    cx.notify();
+  }
+
+  // Called directly from the sidebar click: scroll the already-rendered
+  // preview without changing Files view state. That keeps a heading jump
+  // cheap—important for long documents and Herdr's 50 ms redraw budget.
+  jumpToOutline(item) {
+    const target = findOutlineEntry(this.markdownOutline(), item?.blockIndex);
+    if (!target) return;
+    try { this.mdScroll.scroll_to_item(target.childIndex); } catch { /* layout may still be settling */ }
+  }
+
+  outlineSidebar(t, outline, width) {
+    const visible = this.filteredOutline(outline);
+    const rows = visible.map((item) => h_flex().id(`files-outline-item-${item.blockIndex}`).h(27).w_full().flex_none()
+      .pl(8 + Math.max(0, item.level - 1) * 13).pr(8).gap(6).items_center().rounded(5)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.jumpToOutline(item); })
+      .child(div().flex_1().min_w(0).truncate().text_size(item.level === 1 ? 12.5 : 12)
+        .when(item.level === 1, (el) => el.font_medium())
+        .text_color(item.level === 1 ? t.foreground : t.muted).child(item.text)));
+    return v_flex().id("files-outline").w(width).flex_none().h_full().min_h(0).border_r(1).border_color(t.border).bg(t.surface)
+      .child(h_flex().id("files-outline-head").h(32).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child("Outline"))
+        .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim)
+          .child(`${outline.length} section${outline.length === 1 ? "" : "s"}`))
+        .child(div().id("files-outline-hide").w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4)
+          .cursor_pointer().text_size(13).text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Hide outline").accessibility_label("Hide outline")
+          .on_click((_e, cx) => { cx.stop_propagation(); this.toggleOutline(cx); }).child("‹")))
+      .child(h_flex().id("files-outline-filter").h(34).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border)
+        .child(svg("mods/files-studio/search.svg").size(12).flex_none().text_color(t.dim))
+        .child(Input.new(this.outlineInput).flex_1().min_w(0).h(26).text_size(11.5).text_color(t.foreground)))
+      .when(visible.length > 0, (el) => el.child(v_flex().id("files-outline-list").flex_1().min_h(0).overflow_y_scrollbar()
+        .py(6).px(4).gap(1).children(rows)))
+      .when(visible.length === 0, (el) => el.child(div().px(10).py(12).text_size(11).text_color(t.dim).child("No matching sections")));
+  }
+
+  renderMarkdownView(t, font) {
+    const outline = this.markdownOutline();
+    const width = this.size?.width ?? 420;
+    if (!this.outlineOpen || outline.length < 2 || width < 560) return this.renderMarkdown(t, font);
+    const sidebarW = Math.max(168, Math.min(218, Math.floor(width * 0.27)));
+    return h_flex().id("files-md-layout").flex_1().min_h(0).w_full()
+      .child(this.outlineSidebar(t, outline, sidebarW))
+      .child(this.renderMarkdown(t, font, Math.max(220, width - sidebarW)));
   }
 
   renderMathBlock(t, font, block, index) {
@@ -3663,9 +3689,9 @@ export default class Files extends View {
     return null;
   }
 
-  renderMarkdown(t, font) {
+  renderMarkdown(t, font, widthOverride = null) {
     const doc = this.doc;
-    const colWidth = Math.max(120, Math.min(MD_MAX_WIDTH, this.size?.width ?? 400) - MD_PAD_X * 2);
+    const colWidth = Math.max(120, Math.min(MD_MAX_WIDTH, widthOverride ?? this.size?.width ?? 400) - MD_PAD_X * 2);
     const availW = colWidth;
     const availH = Math.max(100, this.contentHeight() - 16);
     const readingFont = markdownReadingFont(font, t);
@@ -3879,16 +3905,6 @@ export default class Files extends View {
         await cx.sleep(0);
         if (this.doc !== doc) return;
         try { this.logScroll.scroll_to_item(target, doc.targetLine ? "center" : "top"); } catch { /* list may be settling */ }
-      });
-    }
-    if (this.outlineJump && this.doc === this.outlineJump.doc && this.file === this.outlineJump.file) {
-      const jump = this.outlineJump;
-      this.outlineJump = null;
-      cx.spawn(async (cx) => {
-        await cx.sleep(0);
-        if (this.doc !== jump.doc || this.file !== jump.file || this.loadToken !== jump.token || this.mode !== "preview") return;
-        try { this.mdScroll.scroll_to_item(jump.childIndex); } catch { /* layout can still be settling */ }
-        ncx.notify();
       });
     }
     if (this.openFiles.length) {
