@@ -1,6 +1,6 @@
 # Herdr Files Studio
 
-一个面向 [Herdr Desktop](https://herdr.dev) 的 Files 面板增强：**预览、轻量编辑、目录跳转、搜索替换、终端文件链接，以及选中内容 → Agent**。
+一个面向 [Herdr Desktop](https://herdr.dev) 的 Files 面板增强：**预览、轻量编辑、快速打开、搜索替换、终端文件链接，以及选中内容 / 文件路径 → Agent**。
 
 在 Herdr Desktop 0.1.21（macOS）上开发，支持本地和通过 Herdr 连接的远端文件。
 
@@ -8,14 +8,16 @@
 
 ## 功能
 
-- **Markdown**：默认进入可编辑的 `Source`；点击 `Preview` 后才渲染。预览支持衬线阅读字体、代码围栏语法高亮、图片、表格，以及行内/块级数学公式（matplotlib mathtext，缓存到磁盘）。
+- **Markdown**：默认进入可编辑的 `Source`；点击 `Preview` 后才渲染。预览跟随 Herdr UI 字体，支持 `Contents` 大纲跳转、代码块 `Copy`、代码语法高亮、图片、表格，以及行内/块级数学公式（matplotlib mathtext，缓存到磁盘）。
 - **常见文件预览**：图片、CSV/TSV 表格、JSON 树、日志高亮、PDF（macOS PDFKit）。
 - **编辑与保存**：Source / 代码可编辑；`Save`、`Command/Ctrl+S`、dirty tab 标记、可选 `Auto`（1 秒 debounce）和 `Wrap`（软换行）；本地与远端都走 CAS 保存，磁盘被外部修改时不会覆盖，草稿会保留在 localStorage。
+- **快速打开**：`Cmd/Ctrl+O` 模糊查找当前项目的文件名 / 路径（支持 `:行:列`），空输入先显示最近打开；结果复用现有 tab 与 dirty guard。
 - **文件导航**：持久标签页、面包屑、上一/下一文件、`EXPLORER` 目录输入框（绝对/相对/`~`）、`↺ task` 返回终端目录。
 - **搜索替换**：`rg` 优先、`grep` 回退；支持 regex、大小写敏感和 Replace All；结果与替换都用安全 CAS；新查询会真正取消旧搜索进程。
 - **终端文件链接**：Cmd/Ctrl-click 终端里的文件或目录路径，右侧 Files 自动跳到对应目录并打开（支持 `:line:column`）。
-- **选中 → Agent**：在源码、Markdown 预览或日志里选中内容，点击底部 `Ask agent →`，会把文件路径、行号和选区代码填入当前 tab 的 Agent 终端输入框；不自动按 Enter。
+- **交给 Agent**：在源码、Markdown 预览或日志里选中内容，点击底部 `Ask agent →`，会把文件路径、行号和选区代码填入当前 tab 的 Agent 终端输入框；文件栏的 `Send path →` 可只发送文件引用。未保存时先走 `Save & send →`（CAS），不自动按 Enter。
 - **性能/安全**：大于 2 MiB 的文本先显示闸门；Markdown 500 块 / 24 图预算；JSON/CSV/文件树/日志都有节点上限或虚拟列表；图片有并发加载；公式和预览后台渐进加载。
+- **语义色**：文件类型通过主题 token 的蓝 / 紫 / 青 / 绿 / 琥珀 / 珊瑚红分组着色，不增加图标；激活 tab 和文件元信息也取同一语义色。
 
 ## 主题
 
@@ -51,7 +53,7 @@
 ## 开发
 
 ```sh
-npm test          # 96 tests
+npm test          # 107 tests
 npm run bench     # parser benchmarks
 herdr-app check mods/files-studio
 herdr-app check mods/project-search

@@ -3882,6 +3882,7 @@ export default class Files extends View {
         await cx.sleep(0);
         if (this.doc !== jump.doc || this.file !== jump.file || this.loadToken !== jump.token || this.mode !== "preview") return;
         try { this.mdScroll.scroll_to_item(jump.childIndex); } catch { /* layout can still be settling */ }
+        ncx.notify();
       });
     }
     if (this.openFiles.length) {
