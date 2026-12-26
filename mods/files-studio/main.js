@@ -2754,7 +2754,7 @@ export default class Files extends View {
       })))
       .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground).child("Files"))
       .child(path)
-      .when(Boolean(this.file) && this.fileKind === "markdown" && this.mode === "preview" && this.markdownOutline().length > 1,
+      .when(Boolean(this.file) && this.fileKind === "markdown" && this.mode === "preview" && this.markdownOutline().length > 1 && (this.size?.width ?? 0) >= 560,
         (el) => el.child(div().id("files-outline-toggle").h(24).w(24).flex_none().flex().items_center().justify_center().rounded(6)
           .cursor_pointer().text_color(this.outlineOpen ? t.foreground : t.muted)
           .when(this.outlineOpen, (el) => el.bg(t.selected))
