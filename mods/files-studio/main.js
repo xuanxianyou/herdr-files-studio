@@ -2711,8 +2711,42 @@ export default class Files extends View {
     return this.emptyNote(t, "This folder is empty", rootLabel(this.root));
   }
 
+  breadcrumbNodes(t, maxChars) {
+    const full = breadcrumbSegments(rootLabel(this.root), this.file);
+    const { items } = compactBreadcrumb(full, maxChars);
+    const parts = [];
+    items.forEach((item, i) => {
+      if (i > 0) parts.push(div().flex_none().text_size(11).text_color(t.dim).child("›"));
+      if (item.kind === "file") {
+        parts.push(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.foreground).child(item.label));
+      } else if (item.kind === "ellipsis") {
+        parts.push(div().id("files-crumb-more").flex_none().px(2).text_size(11.5).text_color(t.dim).child(item.label));
+      } else {
+        parts.push(div().id(item.kind === "root" ? "files-crumb-root" : `files-crumb-dir-${item.path}`)
+          .flex_none().px(3).py(2).rounded(4).cursor_pointer().text_size(11.5).text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(item.kind === "root" ? "Files root" : `Open ${item.path} in the tree`)
+          .accessibility_label(item.kind === "root" ? `Open ${rootLabel(this.root)} in the tree` : `Open ${item.path} in the tree`)
+          .on_click((_e, cx) => this.goToFolder(item.path, cx))
+          .child(item.label));
+      }
+    });
+    return parts;
+  }
+
   titleBar(t, bare) {
     const root = this.root ? rootLabel(this.root) : "";
+    const width = this.size?.width ?? 420;
+    const maxChars = Math.max(14, Math.floor((width - 210) / 7.0));
+    let path;
+    if (this.file) {
+      path = h_flex().id("files-breadcrumb").flex_1().min_w(0).gap(1).items_center().overflow_hidden()
+        .children(this.breadcrumbNodes(t, maxChars));
+    } else if (root) {
+      path = div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(root);
+    } else {
+      path = div().flex_1();
+    }
     return h_flex().id("files-titlebar").h(32).flex_none().px(8).gap(6).items_center().border_b(1).border_color(t.border)
       .when(Boolean(this.file), (el) => el.child(this.navButton(t, "files-back", "←", {
         tip: "Back to folder",
@@ -2720,8 +2754,7 @@ export default class Files extends View {
         onClick: (_e, cx) => this.goToFolder(parentDir(this.file ?? ""), cx),
       })))
       .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground).child("Files"))
-      .when(Boolean(root), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(root)))
-      .when(!root, (el) => el.child(div().flex_1()))
+      .child(path)
       .when(Boolean(this.root), (el) => el.child(div().id("files-quick-open-button").h(24).flex_none().flex().items_center().gap(4).px(6).rounded(6)
         .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Quick open file (Cmd/Ctrl+O)").accessibility_label("Quick open file")
@@ -2796,45 +2829,19 @@ export default class Files extends View {
       .child(label);
   }
 
-  breadcrumbStrip(t) {
+  sendPathButton(t) {
     if (!this.file) return null;
-    const full = breadcrumbSegments(rootLabel(this.root), this.file);
-    const width = this.size?.width ?? 420;
-    const maxChars = Math.max(16, Math.floor((width - 30) / 7.0));
-    const { items } = compactBreadcrumb(full, maxChars);
-    const parts = [];
-    items.forEach((item, i) => {
-      if (i > 0) parts.push(div().flex_none().text_size(11).text_color(t.dim).child("›"));
-      if (item.kind === "file") {
-        parts.push(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.foreground).child(item.label));
-      } else if (item.kind === "ellipsis") {
-        parts.push(div().id("files-crumb-more").flex_none().px(2).text_size(11.5).text_color(t.dim).child(item.label));
-      } else {
-        parts.push(div().id(item.kind === "root" ? "files-crumb-root" : `files-crumb-dir-${item.path}`)
-          .flex_none().px(3).py(2).rounded(4).cursor_pointer().text_size(11.5).text_color(t.muted)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(item.kind === "root" ? "Files root" : `Open ${item.path} in the tree`)
-          .accessibility_label(item.kind === "root" ? `Open ${rootLabel(this.root)} in the tree` : `Open ${item.path} in the tree`)
-          .on_click((_e, cx) => this.goToFolder(item.path, cx))
-          .child(item.label));
-      }
-    });
-    let bar = h_flex().id("files-breadcrumb").h(26).flex_none().px(8).gap(1).items_center().overflow_hidden()
-      .border_b(1).border_color(t.border).children(parts);
-    if (this.file) {
-      const busy = this.agentBusy || this.selectionBusy || this.saving;
-      const dirty = this.hasUnsaved();
-      bar = bar.child(div().id("files-send-path").h(20).flex_none().px(6).flex().items_center().justify_center().rounded(4)
-        .text_size(11).font_medium().text_color(busy ? t.dim : dirty ? t.ansi3 : t.accent)
-        .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.sendFilePath(cx)))
-        .tooltip(busy ? "Filling agent terminal…" : dirty
-          ? "Save changes, then send this file path to the agent"
-          : "Insert this file path into the agent terminal in this tab (no Enter)")
-        .accessibility_label(dirty ? "Save and send file path to agent" : "Send file path to agent")
-        .child(busy ? "Sending…" : dirty ? "Save & send →" : "Send path →"));
-    }
-    return bar;
+    const busy = this.agentBusy || this.selectionBusy || this.saving;
+    const dirty = this.hasUnsaved();
+    return div().id("files-send-path").h(20).flex_none().px(6).flex().items_center().justify_center().rounded(4)
+      .text_size(11).font_medium().text_color(busy ? t.dim : dirty ? t.ansi3 : t.accent)
+      .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.sendFilePath(cx)))
+      .tooltip(busy ? "Filling agent terminal…" : dirty
+        ? "Save changes, then send this file path to the agent"
+        : "Insert this file path into the agent terminal in this tab (no Enter)")
+      .accessibility_label(dirty ? "Save and send file path to agent" : "Send file path to agent")
+      .child(busy ? "Sending…" : dirty ? "Save & send →" : "Send path →");
   }
 
   toolbar(t) {
@@ -2860,6 +2867,8 @@ export default class Files extends View {
       if (doc.rowsTruncated) parts.push(`first ${Math.max(0, doc.rows.length - 1)} rows`);
       if (doc.colsTruncated) parts.push(`first ${doc.cols} columns`);
       info = parts.join(" · ");
+    } else if (kind === "markdown" && doc) {
+      info = this.fileStatus();
     }
     const sep = () => div().w(1).h(14).flex_none().bg(t.border).mx(1);
     const jsonActions = kind === "json" && this.mode === "tree" && doc && !doc.error;
@@ -2898,6 +2907,7 @@ export default class Files extends View {
     bar = info
       ? bar.child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(infoColor).child(info))
       : bar.child(div().flex_1());
+    if (this.file) bar = bar.child(this.sendPathButton(t));
     bar = bar
       .when(Boolean(this.editEditable), (el) => el.child(this.navButton(t, "files-save",
         this.saving ? "Saving…" : this.editDirty ? "Save ●" : "Save",
@@ -2977,7 +2987,7 @@ export default class Files extends View {
   }
 
   fileView(t, font) {
-    const parts = [this.breadcrumbStrip(t), this.toolbar(t)];
+    const parts = [this.toolbar(t)];
     if (this.pendingAction) parts.push(this.editGuardBar(t));
     if (this.saveNotice && (this.saveNotice.conflict || this.saveNotice.error)) parts.push(this.saveNoticeBar(t));
     if (this.fileTruncated) {
