@@ -21,8 +21,12 @@ test("fileAccentToken picks theme tokens per kind", () => {
   assert.equal(fileAccentToken("data.tsv"), "ansi6");
   assert.equal(fileAccentToken("package.json"), "ansi3");
   assert.equal(fileAccentToken("src/app.ts"), "ansi3");
-  assert.equal(fileAccentToken("src/main.rs"), "ansi5");
+  assert.equal(fileAccentToken("src/main.rs"), "ansi1");
   assert.equal(fileAccentToken("LICENSE"), "ansi5");
+  assert.equal(fileAccentToken("tools/sync.py"), "ansi4");
+  assert.equal(fileAccentToken("web/app.css"), "ansi5");
+  assert.equal(fileAccentToken("deploy.sh"), "ansi2");
+  assert.equal(fileAccentToken("config.yaml"), "ansi6");
 });
 
 test("syntaxPalette covers code and markdown tokens from theme colors", () => {

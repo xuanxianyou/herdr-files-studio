@@ -32,15 +32,36 @@ export function modeChoices(kind) {
 
 const JS_LIKE = new Set(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]);
 
+// Broad families, never one hue per extension: the point is quick visual
+// orientation, not a rainbow. Values are theme-token names, so both dark and
+// light themes stay in control of contrast.
+const EXTENSION_ACCENTS = {
+  // documents / notes
+  txt: "ansi4", text: "ansi4", rst: "ansi4", org: "ansi4", adoc: "ansi4",
+  // scripting / systems languages
+  py: "ansi4", pyi: "ansi4", lua: "ansi4",
+  rb: "ansi1", php: "ansi1", java: "ansi1", kt: "ansi1", kts: "ansi1", swift: "ansi1", cs: "ansi1", rs: "ansi1",
+  c: "ansi1", h: "ansi1", cc: "ansi1", cpp: "ansi1", cxx: "ansi1", hpp: "ansi1",
+  go: "ansi6", sql: "ansi6",
+  // web markup / styling
+  html: "ansi5", htm: "ansi5", css: "ansi5", scss: "ansi5", sass: "ansi5", less: "ansi5",
+  vue: "ansi5", svelte: "ansi5", astro: "ansi5",
+  // shells
+  sh: "ansi2", bash: "ansi2", zsh: "ansi2", fish: "ansi2", ps1: "ansi2", bat: "ansi2", cmd: "ansi2",
+  // configuration / structured data
+  yaml: "ansi6", yml: "ansi6", toml: "ansi6", ini: "ansi6", conf: "ansi6", env: "ansi6", jsonc: "ansi3", jsonl: "ansi3",
+};
+
 /** Theme token name used for a file's accent dot/icon (resolved by the caller). */
 export function fileAccentToken(path) {
-  const kind = fileKind(path);
+  const kind = fileKind(path), ext = extOf(path);
   if (kind === "markdown") return "ansi4"; // blue
   if (kind === "image") return "ansi2"; // green
   if (kind === "pdf") return "ansi1"; // red
   if (kind === "csv") return "ansi6"; // teal/cyan
   if (kind === "json") return "ansi3"; // amber/yellow
-  return JS_LIKE.has(extOf(path)) ? "ansi3" : "ansi5"; // yellow vs violet code
+  if (JS_LIKE.has(ext)) return "ansi3"; // scripts: warm yellow
+  return EXTENSION_ACCENTS[ext] ?? "ansi5"; // other code: violet
 }
 
 /**

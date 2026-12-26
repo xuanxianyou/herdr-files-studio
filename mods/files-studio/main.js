@@ -38,7 +38,7 @@ import {
 } from "./math-core.js";
 import { MATH_PY } from "./math-kit.js";
 import {
-  selectionFromRange, selectionLineCount, buildSelectionPrompt, pickAgentTarget, clipboardRestore,
+  selectionFromRange, selectionLineCount, buildSelectionPrompt, buildPathPrompt, pickAgentTarget, clipboardRestore,
 } from "./selection-core.js";
 import {
   BOM, splitBom, composeBom, isEditDirty, editState, isConflictMessage,
@@ -2347,7 +2347,7 @@ export default class Files extends View {
       const accent = t[fileAccentToken(path)] ?? t.muted;
       items.push(h_flex().id(`files-tab-${path}`).h(26).flex_none().max_w(136).min_w(0).pl(7).pr(3).gap(5).items_center().rounded(5).cursor_pointer()
         .text_color(active ? t.foreground : t.muted)
-        .when(active, (el) => el.bg(t.selected).border_b_2().border_color(t.accent))
+        .when(active, (el) => el.bg(t.selected).border_b_2().border_color(accent))
         .when(!active, (el) => el.hover((s) => s.bg(t.hover)))
         .tooltip(dirty ? `${path} · Unsaved changes` : path)
         .accessibility_label(`${baseName(path)}${dirty ? " (unsaved)" : ""}`)
@@ -2411,8 +2411,22 @@ export default class Files extends View {
           .child(item.label));
       }
     });
-    return h_flex().id("files-breadcrumb").h(26).flex_none().px(8).gap(1).items_center().overflow_hidden()
+    let bar = h_flex().id("files-breadcrumb").h(26).flex_none().px(8).gap(1).items_center().overflow_hidden()
       .border_b(1).border_color(t.border).children(parts);
+    if (this.file) {
+      const busy = this.agentBusy || this.selectionBusy || this.saving;
+      const dirty = this.hasUnsaved();
+      bar = bar.child(div().id("files-send-path").h(20).flex_none().px(6).flex().items_center().justify_center().rounded(4)
+        .text_size(11).font_medium().text_color(busy ? t.dim : dirty ? t.ansi3 : t.accent)
+        .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.sendFilePath(cx)))
+        .tooltip(busy ? "Filling agent terminal…" : dirty
+          ? "Save changes, then send this file path to the agent"
+          : "Insert this file path into the agent terminal in this tab (no Enter)")
+        .accessibility_label(dirty ? "Save and send file path to agent" : "Send file path to agent")
+        .child(busy ? "Sending…" : dirty ? "Save & send →" : "Send path →"));
+    }
+    return bar;
   }
 
   toolbar(t) {
@@ -2463,8 +2477,9 @@ export default class Files extends View {
         .child(this.navButton(t, "files-json-expand", "+", { tip: "Expand all", onClick: (_e, cx) => { if (this.doc) { this.doc.expanded = jsonContainers(this.doc.value); cx.notify(); } } }))
         .child(this.navButton(t, "files-json-collapse", "−", { tip: "Collapse all", onClick: (_e, cx) => { if (this.doc) { this.doc.expanded = new Set(); cx.notify(); } } }));
     }
+    const infoColor = this.file ? (t[fileAccentToken(this.file)] ?? t.dim) : t.dim;
     bar = info
-      ? bar.child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(info))
+      ? bar.child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(infoColor).child(info))
       : bar.child(div().flex_1());
     bar = bar
       .when(Boolean(this.editEditable), (el) => el.child(this.navButton(t, "files-save",
@@ -2783,15 +2798,54 @@ export default class Files extends View {
       return;
     }
     const prompt = buildSelectionPrompt({ ...selection, root: this.root });
+    this.deliverAgentPrompt(prompt, target, cx, { kind: "selection" });
+  }
+
+  // A path-only handoff for "read this file", without requiring a selection.
+  // With unsaved text the normal save flow runs first, so the agent never
+  // receives a path that would resolve to stale disk contents.
+  sendFilePath(cx) {
+    if (!this.file || this.agentBusy || this.selectionBusy || this.saving) return;
+    if (this.hasUnsaved()) {
+      this.saveNotice = null;
+      this.pendingAction = {
+        label: "sending this file path",
+        run: (ncx) => this.sendFilePathNow(ncx),
+        kind: "send-path",
+      };
+      this.saveFile(cx);
+      return;
+    }
+    this.sendFilePathNow(cx);
+  }
+
+  sendFilePathNow(cx) {
+    if (!this.file || this.agentBusy || this.selectionBusy) return;
+    const target = pickAgentTarget(agents(), focused(), spaces(), this.lastAgentAddress);
+    if (!target) {
+      notify({ title: "Send path", body: "No agent terminal found in this tab", level: "warning" });
+      cx.notify();
+      return;
+    }
+    // this.on is the machine where the file lives; the same tab's agent is there.
+    const prompt = buildPathPrompt({ path: this.file, root: this.root, machine: this.on });
+    this.deliverAgentPrompt(prompt, target, cx, { kind: "path" });
+  }
+
+  deliverAgentPrompt(prompt, target, cx, { kind = "selection" } = {}) {
+    if (this.agentBusy || this.selectionBusy) return;
+    const isSelection = kind === "selection";
     const name = target.title || target.program?.name || target.app || target.address;
     let previous;
     try { previous = cx.read_from_clipboard?.(); } catch { previous = undefined; }
     const runId = ++this.agentSeq;
     this.agentBusy = true;
-    this.agentClipboard = { previous, prompt };
     this.selectionBusy = true;
-    this.selectionGen = (this.selectionGen || 0) + 1;
-    this.selectionNotice = { text: `Filling ${name}…`, error: false };
+    this.agentClipboard = { previous, prompt };
+    if (isSelection) {
+      this.selectionGen = (this.selectionGen || 0) + 1;
+      this.selectionNotice = { text: `Filling ${name}…`, error: false };
+    }
     cx.notify();
     cx.spawn(async (cx) => {
       let failure = null, wrote = false;
@@ -2817,17 +2871,22 @@ export default class Files extends View {
       }
       if (failure) {
         const reason = errText(failure, "unknown error");
-        this.selectionNotice = { text: `Ask agent failed: ${reason}`, error: true };
-        notify({ title: "Ask agent failed", body: reason, level: "error" });
+        const title = isSelection ? "Ask agent failed" : "Send path failed";
+        if (isSelection) this.selectionNotice = { text: `${title}: ${reason}`, error: true };
+        notify({ title, body: reason, level: "error" });
         cx.notify();
         return;
       }
-      this.clearSelectionState();
-      this.logSelected = null;
+      if (isSelection) {
+        this.clearSelectionState();
+        this.logSelected = null;
+      } else {
+        this.selectionNotice = null;
+      }
       const suffix = restoreText === null && current === prompt ? " Context is on the clipboard." : "";
       notify({
         title: "Files Studio",
-        body: `Selection context pasted into ${name}. Add your instruction there (not submitted).${suffix}`,
+        body: `${isSelection ? "Selection context" : "File path"} pasted into ${name}. Add your instruction there (not submitted).${suffix}`,
         level: "success",
       });
       cx.notify();

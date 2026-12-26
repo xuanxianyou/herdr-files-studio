@@ -9,7 +9,7 @@ import {
 } from "../mods/files-studio/math-core.js";
 import {
   lineColumnAt, selectionFromRange, selectionLineCount, absolutePath,
-  fenceFor, clipSelectionText, buildSelectionPrompt, pickAgentTarget, clipboardRestore,
+  fenceFor, clipSelectionText, buildSelectionPrompt, buildPathPrompt, pickAgentTarget, clipboardRestore,
 } from "../mods/files-studio/selection-core.js";
 import { markdownInlineToHtml } from "../mods/files-studio/design-core.js";
 
@@ -122,6 +122,14 @@ test("selection prompt includes locatable path, safe fence and truncation note",
   assert.equal(clipSelectionText("abcdefghij", { maxLines: 5, maxChars: 4 }).shownChars, 4);
   assert.equal(fenceFor("a ``` b"), "````");
   assert.equal(absolutePath("/repo/", "a/b.md"), "/repo/a/b.md");
+});
+
+test("buildPathPrompt is a compact locatable file reference", () => {
+  const local = buildPathPrompt({ path: "src/app.ts", root: "/repo/" });
+  assert.equal(local, "Files Studio file reference — src/app.ts\nPath: /repo/src/app.ts\n");
+  const remote = buildPathPrompt({ path: "docs/a.md", root: "/work", machine: "devspace" });
+  assert.match(remote, /\nMachine: devspace\n$/);
+  assert.equal(buildPathPrompt({ path: "README.md" }), "Files Studio file reference — README.md\nPath: README.md\n");
 });
 
 test("pickAgentTarget prefers the agent in the focused tab", () => {

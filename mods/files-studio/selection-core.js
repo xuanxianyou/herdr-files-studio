@@ -99,6 +99,14 @@ export function buildSelectionPrompt({
   return lines.join("\n") + "\n";
 }
 
+/** Build a lightweight file-only reference for an agent terminal. */
+export function buildPathPrompt({ path, root = null, machine = null } = {}) {
+  const file = String(path ?? "file");
+  const lines = [`Files Studio file reference — ${file}`, `Path: ${absolutePath(root, file)}`];
+  if (machine) lines.push(`Machine: ${machine}`);
+  return lines.join("\n") + "\n";
+}
+
 /**
  * Text to restore to the clipboard after Ask agent pastes. Only restores when
  * the clipboard still holds the prompt (a user copy or a newer run must win)
