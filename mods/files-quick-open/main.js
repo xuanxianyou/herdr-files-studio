@@ -181,10 +181,11 @@ export default class QuickOpen extends View {
       this.files = first.files;
       this.filesLoaded = true;
       this.truncated = first.truncated;
-      this.loading = first.truncated;
+      const more = first.truncated && QUICK_FIRST_PAGE < MAX_QUICK_FILES;
+      this.loading = more;
       this.refresh();
       cx.notify();
-      if (!first.truncated) return;
+      if (!more) return;
 
       // A quick page lands almost instantly. If there are more files, keep
       // indexing in the background and swap in the complete ranked set when

@@ -2,8 +2,8 @@
 // file-list normalization and persisted recent-file bookkeeping.
 // No Herdr/DOM imports, so node --test covers them directly.
 
-export const QUICK_FIRST_PAGE = 4000;
-export const MAX_QUICK_FILES = 100000;
+export const QUICK_FIRST_PAGE = 500;
+export const MAX_QUICK_FILES = 500;
 export const MAX_QUICK_RESULTS = 40;
 export const MAX_RECENT_PER_ROOT = 30;
 export const MAX_RECENT_ROOTS = 40;

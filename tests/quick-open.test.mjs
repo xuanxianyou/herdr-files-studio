@@ -46,8 +46,8 @@ test("file listing args and normalization include dotfiles, skip VCS dirs, cap o
   assert.deepEqual(capped.files, ["a", "b", "c"]);
   assert.equal(capped.truncated, true);
   assert.equal(capped.total, 5);
-  assert.equal(QUICK_FIRST_PAGE, 4000);
-  assert.equal(MAX_QUICK_FILES, 100000);
+  assert.equal(QUICK_FIRST_PAGE, 500);
+  assert.equal(MAX_QUICK_FILES, 500);
 });
 
 test("recent store is per root+machine, bounded and tolerant of bad json", () => {

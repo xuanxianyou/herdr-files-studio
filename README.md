@@ -11,7 +11,7 @@
 - **Markdown**：默认进入可编辑的 `Source`；点击 `Preview` 后才渲染。预览跟随 Herdr UI 字体，支持可折叠的 `Outline` 侧栏（筛选、点击跳转）、代码块 `Copy`、代码语法高亮、图片、表格，以及行内/块级数学公式（matplotlib mathtext，缓存到磁盘）。
 - **常见文件预览**：图片、CSV/TSV 表格、JSON 树、日志高亮、PDF（macOS PDFKit）。
 - **编辑与保存**：Source / 代码可编辑；`Save`、`Command/Ctrl+S`、dirty tab 标记、可选 `Auto`（1 秒 debounce）和 `Wrap`（软换行）；本地与远端都走 CAS 保存，磁盘被外部修改时不会覆盖，草稿会保留在 localStorage。
-- **快速打开**：`Cmd/Ctrl+O` 打开与 Project Search 同尺寸的居中 dialog（980×700）；模糊查找文件名 / 路径（支持 `:行:列`），↑/↓ 首尾循环；空输入先显示最近打开。先取 4,000 个文件即时出结果，后台补齐完整索引，状态栏显示扫描进度与截断提示；结果复用现有 tab 与 dirty guard。
+- **快速打开**：`Cmd/Ctrl+O` 打开与 Project Search 同尺寸的居中 dialog（980×700）；模糊查找文件名 / 路径（支持 `:行:列`），↑/↓ 首尾循环；空输入先显示最近打开。最多索引 500 个文件，超过时状态栏提示 `file list limited to 500`；结果复用现有 tab 与 dirty guard。
 - **文件导航**：持久标签页、面包屑、上一/下一文件、`EXPLORER` 目录输入框（绝对/相对/`~`）、`↺ task` 返回终端目录。
 - **搜索替换**：`rg` 优先、`grep` 回退；支持 regex、大小写敏感和 Replace All；结果与替换都用安全 CAS；新查询会真正取消旧搜索进程。
 - **终端文件链接**：Cmd/Ctrl-click 终端里的文件或目录路径，右侧 Files 自动跳到对应目录并打开（支持 `:line:column`）。
@@ -48,7 +48,7 @@
 - 简单段落中的行内公式会用真正的公式图；列表/表格/引用等复杂块仍然使用 Unicode 近似。
 - 外部 HTTP 图片不会下载。远端图片/PDF 分别有 4 MiB / 5 MiB 上限。
 - 终端文件链接需要 layout 根节点配置 `link_handlers`。
-- Quick Open 的完整索引上限为 100,000 个文件；超过时状态栏会提示，可输入文件名或路径缩小候选。
+- Quick Open 最多索引 500 个文件；超过时状态栏会提示 `file list limited to 500`。
 - 这个仓库没有内置 layout JSON；请复制并修改个人 layout。
 
 ## 开发
