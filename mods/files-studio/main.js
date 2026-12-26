@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with multi-format read-only previews.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, appHome, checking, openOverlay, shared, fonts, home, run, agents, notify } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, appHome, checking, openOverlay, shared, home, run, agents, notify } from "herdr";
 import * as fs from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
@@ -46,6 +46,10 @@ import {
   AUTO_SAVE_DELAY_MS, canAutoSave, dirtyTabFlags,
   normalizeDirPath, resolveDirectoryPath, sameDir,
 } from "./edit-core.js";
+import {
+  readingFontName, readingFontCacheKey, markdownBodyTypography, markdownHeadingTypography,
+  markdownBlockRenders, buildMarkdownOutline, findOutlineEntry, fenceCopyKey,
+} from "./reading-core.js";
 import {
   isFreshLinkRequest, linkTarget, relativeIfInside,
 } from "./link-core.js";
@@ -109,15 +113,17 @@ const MAX_TEXT = 400000;
 const MAX_REMOTE_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_REMOTE_PDF_BYTES = 5 * 1024 * 1024;
 const MD_MAX_WIDTH = 760, MD_PAD_X = 18;
-const MD_READING_FONTS = ["Charter", "Georgia", "Iowan Old Style", "New York", "Noto Serif"];
+// Reading font follows the Herdr UI font (settings().ui_font, else Geist).
+// Cache is keyed by font + theme so changing either never reuses an old family.
 let mdReadingFontCache = null;
-function markdownReadingFont(font) {
-  if (mdReadingFontCache) return mdReadingFontCache;
-  let available = [];
-  try { available = fonts() ?? []; } catch { /* fall back to the UI font */ }
-  mdReadingFontCache = MD_READING_FONTS.find((name) => available.includes(name)) ?? font?.ui_font ?? "sans-serif";
-  return mdReadingFontCache;
+function markdownReadingFont(font, themeTokens = null) {
+  const key = readingFontCacheKey(font, themeTokens);
+  if (mdReadingFontCache?.key === key) return mdReadingFontCache.name;
+  const name = readingFontName(font);
+  mdReadingFontCache = { key, name };
+  return name;
 }
+const MD_OUTLINE_PANEL_HEIGHT = 212;
 const MAX_FENCE_EDITORS = 20, MAX_FENCE_LINES = 600;
 const STAGE_REL = "data/files-studio";
 const DRAFT_STORE_KEY = "files-studio.drafts.v1";
@@ -191,7 +197,10 @@ export default class Files extends View {
     this.loadToken = 0; this.size = null; this.mode = null; this.fileKind = null; this.doc = null;
     this.loadingFile = false; this.fileError = null;
     this.treeScroll = VirtualListScrollHandle.new();
+    this.mdScroll = ScrollHandle.new();
     this.tabsScroll = ScrollHandle.new(); this.tabsScrolledKey = null;
+    this.outlineOpen = false; this.outlineActive = null; this.outlineJump = null;
+    this.copiedFence = null; this.copiedFenceGen = 0;
     this.logScroll = VirtualListScrollHandle.new(); this.logSelected = null; this.logScrolledDoc = null;
     this.openFiles = []; this.tabUse = new Map(); this.tabClock = 0;
     this.fenceEditors = [];
@@ -290,6 +299,7 @@ export default class Files extends View {
     this.releaseFenceEditors();
     this.cleanupDocTemp();
     try { this.treeScroll?.release(); } catch { /* already released */ }
+    try { this.mdScroll?.release(); } catch { /* already released */ }
     try { this.tabsScroll?.release(); } catch { /* already released */ }
     try { this.logScroll?.release(); } catch { /* already released */ }
     this.clearSelectionState();
@@ -1386,6 +1396,8 @@ export default class Files extends View {
     this.file = path; this.fileError = null; this.doc = null; this.fileKind = null;
     this.loadingFile = false; this.mode = null;
     this.highlightPath = null; this.revealRow = null; this.navError = null;
+    this.outlineOpen = false; this.outlineActive = null; this.outlineJump = null;
+    this.copiedFence = null; this.copiedFenceGen = (this.copiedFenceGen || 0) + 1;
     this.fileTruncated = false; this.fileTotalChars = 0; this.fileTotalLines = 0;
     this.fileKnownBytes = 0; this.fileKnownLines = 0;
     this.loadedRaw = null; this.loadedClean = null; this.loadedBom = ""; this.emptyEditing = false;
@@ -1787,10 +1799,17 @@ export default class Files extends View {
   }
 
   markdownCacheId(path, root, on, text) {
-    const tone = settings()?.appearance === "light" ? "light" : "dark";
-    const fg = String(theme()?.foreground ?? "");
+    const font = settings() ?? {};
+    const t = theme();
+    const tone = font.appearance === "light" ? "light" : "dark";
+    const fg = String(t?.foreground ?? "");
     const color = /^#[0-9a-fA-F]{6}/.test(fg) ? fg.slice(0, 7) : (tone === "light" ? "#111111" : "#ffffff");
-    return [on ?? "", root ?? "", path ?? "", color, tone, text.length, hashString(text)].join("\u0000");
+    // Typography follows the UI font; include font/ui_font fields in the
+    // cache signature so a font or theme change never serves old layout data.
+    return [
+      on ?? "", root ?? "", path ?? "", color, tone,
+      readingFontName(font), readingFontCacheKey(font, t), text.length, hashString(text),
+    ].join("\u0000");
   }
 
   cacheMarkdownDoc(id, doc) {
@@ -2077,6 +2096,10 @@ export default class Files extends View {
   applyMode(mode, cx) {
     this.clearSelectionState(); this.selectionKey = null;
     const kind = this.fileKind, doc = this.doc;
+    if (kind !== "markdown" || mode !== "preview") {
+      this.outlineOpen = false; this.outlineActive = null; this.outlineJump = null;
+    }
+    if (mode !== "preview") this.copiedFence = null;
     if (doc && kind === "markdown") {
       if (mode === "source") this.releaseFenceEditors();
       else this.buildFenceEditors(doc);
@@ -2265,6 +2288,12 @@ export default class Files extends View {
       this.dirFocused = false;
       this.syncDirInput();
       try { this.dirInput.blur(); } catch { /* already blurred */ }
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    if ((e.key === "escape" || ks === "escape") && this.outlineOpen) {
+      this.outlineOpen = false;
       cx.stop_propagation();
       cx.notify();
     }
@@ -2463,6 +2492,15 @@ export default class Files extends View {
         .child(this.navButton(t, "files-json-expand", "+", { tip: "Expand all", onClick: (_e, cx) => { if (this.doc) { this.doc.expanded = jsonContainers(this.doc.value); cx.notify(); } } }))
         .child(this.navButton(t, "files-json-collapse", "−", { tip: "Collapse all", onClick: (_e, cx) => { if (this.doc) { this.doc.expanded = new Set(); cx.notify(); } } }));
     }
+    if (!this.emptyFile && !this.largeFile && kind === "markdown" && this.mode === "preview") {
+      const outline = this.markdownOutline();
+      if (outline.length) {
+        bar = bar.child(sep()).child(this.toolbarToggle(t, "files-contents", "Contents",
+          this.outlineOpen, true,
+          this.outlineOpen ? "Hide contents" : `Show contents (${outline.length} headings)`,
+          (_e, cx) => this.toggleOutline(cx)));
+      }
+    }
     bar = info
       ? bar.child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(info))
       : bar.child(div().flex_1());
@@ -2561,6 +2599,9 @@ export default class Files extends View {
     if (this.encodingWarning > 0) {
       parts.push(this.banner(t, encodingWarningText(this.encodingWarning), "warn"));
     }
+    const outline = this.markdownOutline();
+    const outlinePanel = this.outlinePanel(t, outline);
+    if (outlinePanel) parts.push(outlinePanel);
     parts.push(this.body(t, font));
     const selection = this.activeSelection();
     if (selection) parts.push(this.selectionBar(t, selection));
@@ -2571,7 +2612,8 @@ export default class Files extends View {
 
   contentHeight() {
     const total = this.size?.height ?? 520;
-    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 26 + 30 + 20;
+    const outline = this.outlineOpen && this.markdownOutline().length ? MD_OUTLINE_PANEL_HEIGHT : 0;
+    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 26 + 30 + 20 + outline;
     return Math.max(100, total - chrome - 24);
   }
 
@@ -2955,27 +2997,104 @@ export default class Files extends View {
       .child(Scrollbar.vertical("files-log-list").viewport_from_layout().absolute().inset_0());
   }
 
+  copyFenceCode(block, index, cx) {
+    const code = String(block?.code ?? "");
+    try { cx.write_to_clipboard(code); } catch { /* clipboard may be unavailable */ }
+    const key = fenceCopyKey(this.file, index);
+    this.copiedFence = key;
+    const gen = ++this.copiedFenceGen;
+    cx.notify();
+    cx.timer.after(1400, (ncx) => {
+      if (this.copiedFenceGen !== gen || this.copiedFence !== key) return;
+      this.copiedFence = null;
+      ncx.notify();
+    });
+  }
+
+  fenceHeader(t, block, index) {
+    const lang = block.lang || "code";
+    const copied = this.copiedFence === fenceCopyKey(this.file, index);
+    return h_flex().id(`files-fence-head-${this.file}-${index}`).h(24).flex_none().px(10).gap(6).items_center()
+      .bg(t.raised).border_b(1).border_color(t.border)
+      .child(div().w(6).h(6).flex_none().rounded(3).bg(t.ansi2))
+      .child(div().flex_none().text_size(10.5).text_color(t.muted).child(lang))
+      .child(div().flex_1())
+      .child(div().id(`files-fence-copy-${this.file}-${index}`).h(18).px(6).flex_none().flex().items_center().justify_center().rounded(4)
+        .cursor_pointer().text_size(10.5).text_color(copied ? t.ansi2 : t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(copied ? "Copied to clipboard" : "Copy code")
+        .accessibility_label(copied ? "Copied" : `Copy ${lang} block`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.copyFenceCode(block, index, cx); })
+        .child(copied ? "Copied" : "Copy"));
+  }
+
   renderFence(t, font, block, index) {
     const size = Math.max(11.5, (Number(font.font_size) || 14) - 2.2);
     const mono = font.font_family ?? "monospace";
-    const lang = block.lang || "code";
+    const header = this.fenceHeader(t, block, index);
     if (!block.editor) {
       return v_flex().flex_none().mx(0).my(8).rounded(8).overflow_hidden().border_1().border_color(t.border).bg(t.surface)
-        .child(h_flex().h(24).flex_none().px(10).items_center().bg(t.raised).border_b(1).border_color(t.border)
-          .child(div().text_size(10.5).text_color(t.muted).child(lang)))
+        .child(header)
         .child(div().px(10).py(8).font_family(mono).text_size(size).text_color(t.foreground).child(block.code || ""));
     }
     const height = fenceHeight(block.code || "", size, 20000);
     return v_flex().id(`files-fence-${this.file}-${index}`).flex_none().mx(0).my(8).rounded(8).overflow_hidden()
       .border_1().border_color(t.border).bg(t.surface)
-      .child(h_flex().h(24).flex_none().px(10).gap(6).items_center().bg(t.raised).border_b(1).border_color(t.border)
-        .child(div().w(6).h(6).flex_none().rounded(3).bg(t.ansi2))
-        .child(div().text_size(10.5).text_color(t.muted).child(lang)))
+      .child(header)
       .child(Editor.new(block.editor).font_family(mono).text_size(size).h(height).w_full().flex_none());
   }
 
-  markdownFontSize(font) {
-    return Math.max(13, Math.min(16, Number(font?.font_size) || 14));
+  markdownFontSize(_font) {
+    return markdownBodyTypography().size;
+  }
+
+  // --- Markdown outline / intra-document jump ------------------------------
+
+  markdownOutline() {
+    if (this.fileKind !== "markdown" || this.mode !== "preview") return [];
+    if (!this.doc || this.doc.kind !== "markdown") return [];
+    return buildMarkdownOutline(this.doc.blocks, { maxLevel: 3 });
+  }
+
+  toggleOutline(cx) {
+    if (!this.markdownOutline().length) return;
+    this.outlineOpen = !this.outlineOpen;
+    cx.notify();
+  }
+
+  jumpToOutline(item, cx) {
+    const doc = this.doc;
+    const target = findOutlineEntry(this.markdownOutline(), item?.blockIndex);
+    if (!doc || !target) return;
+    this.outlineActive = target.blockIndex;
+    this.outlineOpen = false; // free the reading area after jumping
+    this.outlineJump = { doc, file: this.file, token: this.loadToken, childIndex: target.childIndex };
+    cx.notify();
+  }
+
+  outlinePanel(t, outline) {
+    if (!this.outlineOpen || !outline.length) return null;
+    const rows = outline.map((item) => {
+      const active = this.outlineActive === item.blockIndex;
+      const color = active ? t.foreground : item.level === 1 ? t.foreground : item.level === 2 ? t.muted : t.dim;
+      return h_flex().id(`files-outline-item-${item.blockIndex}`).h(24).w_full().flex_none()
+        .pl(8 + Math.max(0, item.level - 1) * 14).pr(8).gap(6).items_center().rounded(5)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .when(active, (el) => el.bg(t.selected))
+        .on_click((_e, cx) => this.jumpToOutline(item, cx))
+        .child(div().flex_1().min_w(0).truncate().text_size(item.level === 1 ? 12.5 : item.level === 2 ? 12 : 11.5)
+          .when(item.level === 1, (el) => el.font_medium()).text_color(color).child(item.text));
+    });
+    return v_flex().id("files-outline").flex_none().mx(8).my(6).rounded(8).bg(t.surface).border_1().border_color(t.border).overflow_hidden()
+      .child(h_flex().h(24).flex_none().px(8).gap(6).items_center()
+        .child(div().flex_1().text_size(10.5).text_color(t.dim).child("CONTENTS"))
+        .child(div().id("files-outline-close").w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4)
+          .cursor_pointer().text_size(12).text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .accessibility_label("Close contents")
+          .on_click((_e, cx) => { this.outlineOpen = false; cx.notify(); })
+          .child("×")))
+      .child(v_flex().id("files-outline-list").max_h(174).overflow_y_scrollbar().pb(6).children(rows));
   }
 
   renderMathBlock(t, font, block, index) {
@@ -2999,8 +3118,9 @@ export default class Files extends View {
   }
 
   renderMarkdownInline(t, font, segments, id, colWidth) {
-    const size = this.markdownFontSize(font);
-    const lineHeight = `${Math.round(size * 1.65)}px`;
+    const body = markdownBodyTypography();
+    const size = body.size;
+    const lineHeight = body.lineHeightCss;
     const maxChars = Math.max(14, Math.floor(Math.max(80, colWidth || MD_MAX_WIDTH) / Math.max(5, size * 0.52)));
     const spacePx = Math.max(3, Math.round(size * 0.28));
     const maxMathW = Math.max(40, Math.floor((colWidth || MD_MAX_WIDTH) - 2));
@@ -3050,8 +3170,9 @@ export default class Files extends View {
   }
 
   renderMarkdownProse(t, font, text, id, colWidth = MD_MAX_WIDTH, segments = null) {
-    const size = this.markdownFontSize(font);
-    const lineHeight = `${Math.round(size * 1.65)}px`;
+    const body = markdownBodyTypography();
+    const size = body.size;
+    const lineHeight = body.lineHeightCss;
     const file = this.file;
     const onLink = (url, cx) => this.openLink(url, cx);
     const onSelection = (sel, cx) => this.onTextSelection(id, text, file, false, sel, cx);
@@ -3075,11 +3196,12 @@ export default class Files extends View {
   }
 
   renderMarkdownHeading(t, font, block, index) {
-    const size = this.markdownFontSize(font);
-    const lineHeight = `${Math.round(size * 1.35)}px`;
+    const typo = markdownHeadingTypography(block.level);
+    const size = typo.size;
+    const lineHeight = typo.lineHeightCss;
     const color = t[headingThemeKey(block.level)] ?? t.foreground;
-    const topPad = block.level === 1 ? 14 : block.level === 2 ? 10 : 8;
-    const bottomPad = block.level <= 2 ? 6 : 4;
+    const topPad = typo.topPad;
+    const bottomPad = typo.bottomPad;
     const file = this.file;
     const id = `files-md-${file}-${index}`;
     return v_flex().id(`files-md-head-${file}-${index}`).flex_none().w_full().min_w(0).pt(topPad).pb(bottomPad)
@@ -3090,29 +3212,38 @@ export default class Files extends View {
         .on_selection_change((sel, cx) => this.onTextSelection(id, block.raw, file, true, sel, cx)));
   }
 
+  renderMarkdownBlock(t, font, doc, block, index, colWidth, availW, availH) {
+    if (block.type === "text") {
+      return this.renderMarkdownProse(t, font, block.text, `files-md-${this.file}-${index}`, colWidth, block.segments ?? null);
+    }
+    if (block.type === "heading") return this.renderMarkdownHeading(t, font, block, index);
+    if (block.type === "image") return this.markdownImage(t, block.block, doc.images[block.entryIndex], availW, availH, index);
+    if (block.type === "fence") return this.renderFence(t, font, block, index);
+    if (block.type === "math-display") return this.renderMathBlock(t, font, block, index);
+    return null;
+  }
+
   renderMarkdown(t, font) {
     const doc = this.doc;
     const colWidth = Math.max(120, Math.min(MD_MAX_WIDTH, this.size?.width ?? 400) - MD_PAD_X * 2);
     const availW = colWidth;
     const availH = Math.max(100, this.contentHeight() - 16);
+    const readingFont = markdownReadingFont(font, t);
+    // Direct children of the scroll area are the rendered blocks (one wrapper
+    // per renderable block) so the outline can scroll_to_item(childIndex).
     const children = [];
     doc.blocks.forEach((block, i) => {
-      if (block.type === "text") {
-        if (!block.text.trim()) return;
-        children.push(this.renderMarkdownProse(t, font, block.text, `files-md-${this.file}-${i}`, colWidth, block.segments ?? null));
-      } else if (block.type === "heading") {
-        children.push(this.renderMarkdownHeading(t, font, block, i));
-      } else if (block.type === "image") {
-        children.push(this.markdownImage(t, block.block, doc.images[block.entryIndex], availW, availH, i));
-      } else if (block.type === "fence") {
-        children.push(this.renderFence(t, font, block, i));
-      } else if (block.type === "math-display") {
-        children.push(this.renderMathBlock(t, font, block, i));
-      }
+      if (!markdownBlockRenders(block)) return;
+      const node = this.renderMarkdownBlock(t, font, doc, block, i, colWidth, availW, availH);
+      if (!node) return;
+      children.push(v_flex().flex_none().w_full().max_w(MD_MAX_WIDTH).px(MD_PAD_X).child(node));
     });
-    if (!children.length) children.push(this.emptyNote(t, "Empty Markdown file", "Nothing to preview yet."));
-    return v_flex().id("files-markdown").flex_1().min_h(0).overflow_y_scrollbar().items_center().py(10)
-      .child(v_flex().id("files-markdown-col").w_full().max_w(MD_MAX_WIDTH).px(MD_PAD_X).gap(5).font_family(markdownReadingFont(font)).children(children));
+    if (!children.length) {
+      children.push(v_flex().flex_none().w_full().max_w(MD_MAX_WIDTH).px(MD_PAD_X)
+        .child(this.emptyNote(t, "Empty Markdown file", "Nothing to preview yet.")));
+    }
+    return v_flex().id("files-markdown").flex_1().min_h(0).overflow_y_scrollbar().items_center().py(12).gap(8)
+      .font_family(readingFont).track_scroll(this.mdScroll).children(children);
   }
 
   renderTable(t, font) {
@@ -3252,6 +3383,7 @@ export default class Files extends View {
 
   scheduleThemeRefresh(cx) {
     if (this.themeRefreshScheduled) return;
+    mdReadingFontCache = null;
     this.themeRefreshScheduled = true;
     cx.timer.after(0, (ncx) => {
       this.themeRefreshScheduled = false;
@@ -3307,6 +3439,15 @@ export default class Files extends View {
         await cx.sleep(0);
         if (this.doc !== doc) return;
         try { this.logScroll.scroll_to_item(target, doc.targetLine ? "center" : "top"); } catch { /* list may be settling */ }
+      });
+    }
+    if (this.outlineJump && this.doc === this.outlineJump.doc && this.file === this.outlineJump.file) {
+      const jump = this.outlineJump;
+      this.outlineJump = null;
+      cx.spawn(async (cx) => {
+        await cx.sleep(0);
+        if (this.doc !== jump.doc || this.file !== jump.file || this.loadToken !== jump.token || this.mode !== "preview") return;
+        try { this.mdScroll.scroll_to_item(jump.childIndex); } catch { /* layout can still be settling */ }
       });
     }
     if (this.openFiles.length) {
