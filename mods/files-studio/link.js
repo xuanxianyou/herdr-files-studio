@@ -3,7 +3,7 @@
 // so Files receives an absolute request and jumps its root when needed.
 import { layout, home, exec, run, setShared } from "herdr";
 import {
-  filesLayoutTarget, linkNeedsHome, buildLinkRequest,
+  filesLayoutTarget, linkNeedsHome, chooseLinkRequest,
 } from "./link-core.js";
 
 const LINK_TIMEOUT = 4000;
@@ -19,11 +19,15 @@ async function resolveHome(machine) {
   } catch { return null; }
 }
 
-async function isDirectory(path, machine) {
+async function pathKind(path, machine) {
+  if (!path) return "missing";
+  const script = 'if [ -d "$1" ]; then printf dir; elif [ -e "$1" ] || [ -L "$1" ]; then printf file; else printf missing; fi';
   try {
-    const r = await exec("sh", ["-c", 'test -d "$1"', "files-link", path], { on: machine, timeout: LINK_TIMEOUT });
-    return r.code === 0;
-  } catch { return false; }
+    const r = await exec("sh", ["-c", script, "files-link", path], { on: machine, timeout: LINK_TIMEOUT });
+    if (r.code !== 0) return "unknown";
+    const kind = String(r.stdout ?? "").trim();
+    return kind === "dir" || kind === "file" ? kind : "missing";
+  } catch { return "unknown"; }
 }
 
 function revealTarget(target) {
@@ -49,12 +53,7 @@ export async function handleLink(click) {
   let homeDir = null;
   if (linkNeedsHome(click)) homeDir = await resolveHome(click.source.machine || null);
 
-  let built = buildLinkRequest(click, panel, { homeDir, now, nonce });
-  if (!built) return "pass";
-  if (!built.request.dir) {
-    const dir = await isDirectory(built.request.absolutePath, built.request.on ?? null);
-    if (dir) built = buildLinkRequest(click, panel, { isDir: true, homeDir, now, nonce });
-  }
+  const built = await chooseLinkRequest(click, panel, { homeDir, now, nonce, probe: pathKind });
   if (!built) return "pass";
 
   // Reveal the panel first; if Files mounts from this, it still sees our new

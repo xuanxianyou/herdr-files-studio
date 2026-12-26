@@ -104,8 +104,10 @@ export function linkNeedsHome(click) {
  * Turn a LinkClick + files panel info into the shared open request. Returns
  * null when the click has no usable path. `isDir` comes from the link handler's
  * probe (or a trailing slash); `nonce` should be unique per click.
+ * `absolutePath` is an already-verified fallback candidate supplied by the
+ * link handler after checking the literal relative path was missing.
  */
-export function buildLinkRequest(click, panel, { isDir = false, homeDir = null, now = Date.now(), nonce = null } = {}) {
+export function buildLinkRequest(click, panel, { isDir = false, homeDir = null, now = Date.now(), nonce = null, absolutePath: forcedPath = null } = {}) {
   const link = click?.link, source = click?.source;
   if (!link || link.kind !== "file" || !source || !panel) return null;
   const machine = source.machine || null;
@@ -118,7 +120,7 @@ export function buildLinkRequest(click, panel, { isDir = false, homeDir = null, 
     sourcePath = decodeFileUri(sourcePath) ?? "";
     if (!sourcePath) return null;
   }
-  const absolutePath = resolveLinkPath(sourcePath, source.cwd, homeDir);
+  const absolutePath = forcedPath ? normalizeDirPath(forcedPath) : resolveLinkPath(sourcePath, source.cwd, homeDir);
   if (!absolutePath) return null;
   const dir = isDir || /[\\/]$/.test(sourcePath) || /[\\/]$/.test(raw);
   const target = linkTarget(absolutePath, dir);
@@ -140,6 +142,77 @@ export function buildLinkRequest(click, panel, { isDir = false, homeDir = null, 
       length: line !== null ? 1 : 0,
     },
   };
+}
+
+/**
+ * When a terminal message writes a workspace-root-relative path from inside a
+ * subdirectory (e.g. cwd=/work/app and text "app/DESIGN.md"), the literal
+ * cwd-relative path is missing. Offer the same relative path at each ancestor
+ * of cwd, nearest first. The link handler probes these through the same `on`
+ * machine; this helper only proposes candidates.
+ */
+export function linkAncestorPaths(click, { maxUp = 4 } = {}) {
+  if (!click?.link || click.link.kind !== "file" || !click.source) return [];
+  const cwd = normalizeDirPath(click.source.cwd);
+  if (!cwd || cwd === "." || (!cwd.startsWith("/") && !/^[A-Za-z]:\//.test(cwd))) return [];
+  const tryInput = (sourcePath) => {
+    if (!sourcePath || /^file:\/\//i.test(sourcePath)) return [];
+    const normalizedInput = sourcePath.replaceAll("\\", "/");
+    if (normalizedInput.startsWith("/") || /^[A-Za-z]:\//.test(normalizedInput)) return [];
+    if (normalizedInput === "~" || normalizedInput.startsWith("~/")) return [];
+    const primary = resolveLinkPath(sourcePath, cwd, null);
+    const out = [];
+    let dir = cwd;
+    for (let i = 0; i < Math.max(0, maxUp); i++) {
+      const parent = resolveDirectoryPath("..", dir, null);
+      if (!parent || parent === dir) break;
+      dir = parent;
+      const candidate = resolveLinkPath(sourcePath, dir, null);
+      if (candidate && candidate !== primary && !out.includes(candidate)) out.push(candidate);
+    }
+    return out;
+  };
+  const fromLinkPath = rawLinkPath(click);
+  const direct = tryInput(fromLinkPath);
+  if (direct.length) return direct;
+  // `link.path` can be an absolute path Herdr derived from the display text.
+  // If that candidate is missing, the original relative text is still a good
+  // fallback hint; try it after stripping its optional :line suffix.
+  const raw = String(click.link.raw ?? "").trim();
+  if (!raw) return [];
+  const hasLoc = (Number.isFinite(Number(click.link.line)) && Number(click.link.line) > 0)
+    || (Number.isFinite(Number(click.link.column)) && Number(click.link.column) > 0);
+  const fromRaw = stripLocationSuffix(raw, hasLoc);
+  return fromRaw && fromRaw !== fromLinkPath ? tryInput(fromRaw) : [];
+}
+
+/**
+ * Pick the request the link handler should use. It probes the literal path on
+ * the link's machine; when that path is missing it tries the ancestor fallback
+ * candidates in order and selects the first existing file/directory. `probe`
+ * is an I/O primitive supplied by link.js (unit tests pass a fake).
+ */
+export async function chooseLinkRequest(click, panel, { isDir = false, homeDir = null, now = Date.now(), nonce = null, probe = null } = {}) {
+  let built = buildLinkRequest(click, panel, { isDir, homeDir, now, nonce });
+  if (!built) return null;
+  if (built.request.dir || typeof probe !== "function") return built;
+  const machine = built.request.on ?? null;
+  const kind = await probe(built.request.absolutePath, machine);
+  if (kind === "dir") return buildLinkRequest(click, panel, { isDir: true, homeDir, now, nonce });
+  if (kind === "missing") {
+    // Terminal text often shows a workspace-root-relative path while the
+    // terminal cwd is a subdirectory. Try the same relative path at each
+    // ancestor and use the first existing file/directory.
+    for (const candidate of linkAncestorPaths(click)) {
+      const candidateKind = await probe(candidate, machine);
+      if (candidateKind === "file" || candidateKind === "dir") {
+        return buildLinkRequest(click, panel, {
+          isDir: candidateKind === "dir", homeDir, now, nonce, absolutePath: candidate,
+        });
+      }
+    }
+  }
+  return built;
 }
 
 export const LINK_REQUEST_TTL = 15000;

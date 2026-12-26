@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   decodeFileUri, stripLocationSuffix, resolveLinkPath, linkTarget,
-  relativeIfInside, filesLayoutTarget, linkNeedsHome, buildLinkRequest,
-  isFreshLinkRequest, LINK_REQUEST_TTL,
+  relativeIfInside, filesLayoutTarget, linkNeedsHome, buildLinkRequest, chooseLinkRequest,
+  isFreshLinkRequest, LINK_REQUEST_TTL, linkAncestorPaths,
 } from "../mods/files-studio/link-core.js";
 import { treeEntryForPath } from "../mods/files-studio/nav-core.js";
 
@@ -153,6 +153,53 @@ test("buildLinkRequest handles local/remote, line suffixes, inside/outside and d
   assert.equal(buildLinkRequest({ link: { kind: "file", raw: "rel.md", path: null }, source: { machine: null, cwd: null } }, panel), null);
   assert.equal(buildLinkRequest({ link: { kind: "file", raw: "", path: null }, source: { cwd: "/repo" } }, panel), null);
   assert.equal(buildLinkRequest({ link: { kind: "file", raw: "/a.md", path: null }, source: { cwd: "/repo" } }, null), null);
+});
+
+test("relative link fallback retries workspace-root paths from cwd ancestors", () => {
+  const click = {
+    link: { kind: "file", raw: "mission-control/DESIGN.md", path: null },
+    source: { machine: null, cwd: "/Users/tester/workspace/mission-control", terminal: "t1" },
+  };
+  assert.deepEqual(linkAncestorPaths(click).slice(0, 2), [
+    "/Users/tester/workspace/mission-control/DESIGN.md",
+    "/Users/tester/mission-control/DESIGN.md",
+  ]);
+  assert.deepEqual(linkAncestorPaths({ ...click, link: { kind: "file", raw: "/abs/DESIGN.md" } }), []);
+  assert.deepEqual(linkAncestorPaths({ ...click, source: { cwd: null } }), []);
+  const panel = filesLayoutTarget(studioLayout);
+  const built = buildLinkRequest(click, panel, {
+    absolutePath: linkAncestorPaths(click)[0], now: 60, nonce: "ancestor",
+  });
+  assert.equal(built.request.absolutePath, "/Users/tester/workspace/mission-control/DESIGN.md");
+  assert.equal(built.request.root, "/Users/tester/workspace/mission-control");
+  assert.equal(built.request.path, "DESIGN.md");
+  assert.equal(built.request.dir, false);
+});
+
+test("chooseLinkRequest probes the literal path and selects the first existing ancestor fallback", async () => {
+  const click = {
+    link: { kind: "file", raw: "mission-control/DESIGN.md", path: null },
+    source: { machine: null, cwd: "/Users/tester/workspace/mission-control", terminal: "t1" },
+  };
+  const panel = filesLayoutTarget(studioLayout);
+  const tried = [];
+  const probe = async (path) => {
+    tried.push(path);
+    return path === "/Users/tester/workspace/mission-control/DESIGN.md" ? "file" : "missing";
+  };
+  const built = await chooseLinkRequest(click, panel, { now: 70, nonce: "fallback", probe });
+  assert.equal(built.request.absolutePath, "/Users/tester/workspace/mission-control/DESIGN.md");
+  assert.deepEqual(tried.slice(0, 2), [
+    "/Users/tester/workspace/mission-control/mission-control/DESIGN.md",
+    "/Users/tester/workspace/mission-control/DESIGN.md",
+  ]);
+  // A directory fallback is flagged as a directory, not opened as a file.
+  const dirProbe = async (path) => path === "/Users/tester/workspace/mission-control/notes" ? "dir" : "missing";
+  const dirClick = { ...click, link: { kind: "file", raw: "mission-control/notes", path: null } };
+  const dirBuilt = await chooseLinkRequest(dirClick, panel, { now: 71, nonce: "dir", probe: dirProbe });
+  assert.equal(dirBuilt.request.dir, true);
+  assert.equal(dirBuilt.request.root, "/Users/tester/workspace/mission-control/notes");
+  assert.equal(dirBuilt.request.path, "");
 });
 
 test("tree click resolves virtual-list row keys back to loaded entries", () => {
