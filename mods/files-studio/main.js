@@ -249,6 +249,8 @@ export default class Files extends View {
     this.mathDiskIndex = null; this.mathManifest = null; this.mathManifestDirty = false;
     this.stageCleanup = null;
     this.markdownCache = new Map();
+    this.imageStageCache = new Map();
+    this.pdfCache = new Map();
     this.selection = null; this.selectionGen = 0; this.selectionBusy = false;
     this.agentSeq = 0; this.agentBusy = false; this.agentClipboard = null;
     this.selectionNotice = null; this.selectionKey = null; this.lastAgentAddress = null;
@@ -341,6 +343,10 @@ export default class Files extends View {
     this.releaseEditor();
     this.releaseFenceEditors();
     this.cleanupDocTemp();
+    for (const entry of this.pdfCache?.values?.() ?? []) {
+      if (entry.doc?.remoteSource) fs.unlink(entry.doc.remoteSource).catch(() => {});
+    }
+    this.pdfCache?.clear();
     try { this.treeScroll?.release(); } catch { /* already released */ }
     try { this.mdScroll?.release(); } catch { /* already released */ }
     try { this.tabsScroll?.release(); } catch { /* already released */ }
@@ -1315,6 +1321,10 @@ export default class Files extends View {
   cleanupDocTemp() {
     const temp = this.doc?.remoteSource;
     if (!temp) return;
+    // A cached PDF still needs its local source for later page batches.
+    for (const entry of this.pdfCache?.values?.() ?? []) {
+      if (entry.doc?.remoteSource === temp) return;
+    }
     fs.unlink(temp).catch(() => {});
   }
 
@@ -1367,11 +1377,32 @@ export default class Files extends View {
     return { local, rel: `${STAGE_REL}/${name}`, size: bytes.length };
   }
 
+  async sourceSignature(absPath, on = null) {
+    try {
+      if (!on) {
+        const st = await fs.stat(absPath);
+        return `${Math.floor(st.mtimeMs)}:${st.size}`;
+      }
+      const r = await exec("sh", ["-c", 'stat -c "%Y %s" "$1" 2>/dev/null || stat -f "%m %z" "$1" 2>/dev/null', "files", absPath], { on, timeout: 5000 });
+      if (r.code === 0) return String(r.stdout ?? "").trim();
+    } catch { /* cache unavailable */ }
+    return "";
+  }
+
   async stageImage(absPath, relHint, on = null) {
     const dir = stageDir();
     await fs.mkdir(dir, { recursive: true }).catch(() => {});
     const ext = extOf(absPath) || extOf(relHint) || "img";
     const safeExt = /^[a-z0-9]{1,8}$/i.test(ext) ? ext.toLowerCase() : "img";
+    const cacheKey = `${on ?? ""}\u0000${absPath}`;
+    const signature = await this.sourceSignature(absPath, on);
+    if (signature) {
+      const hit = this.imageStageCache.get(cacheKey);
+      if (hit && hit.signature === signature) {
+        try { await fs.stat(`${appHome()}/${hit.rel}`); return { rel: hit.rel, width: hit.width, height: hit.height }; }
+        catch { this.imageStageCache.delete(cacheKey); }
+      }
+    }
     let local, rel;
     if (on) {
       let fetched = null;
@@ -1395,7 +1426,12 @@ export default class Files extends View {
     }
     let info = null;
     try { info = await this.imageSize(local, safeExt); } catch { info = null; }
-    return { rel, width: info?.width ?? null, height: info?.height ?? null };
+    const result = { rel, width: info?.width ?? null, height: info?.height ?? null };
+    if (signature) {
+      this.imageStageCache.set(cacheKey, { signature, ...result });
+      if (this.imageStageCache.size > 120) this.imageStageCache.delete(this.imageStageCache.keys().next().value);
+    }
+    return result;
   }
 
   async textFileStats(absPath, on) {
@@ -1682,14 +1718,32 @@ export default class Files extends View {
           if (this.isCurrent(token, path, context)) this.doc = { kind: "pdf", error: "PDF preview needs macOS PDFKit.", pages: [], total: 0 };
           return;
         }
+        const sourceAbs = under(root, path);
+        const signature = await this.sourceSignature(sourceAbs, on);
+        const cacheKey = JSON.stringify([on ?? null, root, path]);
+        if (signature) {
+          const hit = this.pdfCache.get(cacheKey);
+          if (hit && hit.signature === signature && hit.doc && !hit.doc.error) {
+            try {
+              await fs.stat(`${appHome()}/${hit.doc.pages[0]?.rel ?? ""}`);
+              if (this.isCurrent(token, path, context)) {
+                this.doc = hit.doc;
+                this.doc.loadingMore = false;
+                this.doc.nextError = null;
+                cx.notify();
+                return;
+              }
+            } catch { this.pdfCache.delete(cacheKey); }
+          }
+        }
         const dir = stageDir();
         let abs;
         if (on) {
-          const fetched = await this.fetchRemoteFile(under(root, path), on, "pdf", MAX_REMOTE_PDF_BYTES, "pdfsrc", "PDF");
+          const fetched = await this.fetchRemoteFile(sourceAbs, on, "pdf", MAX_REMOTE_PDF_BYTES, "pdfsrc", "PDF");
           sourceTemp = fetched.local;
           abs = fetched.local;
         } else {
-          abs = under(root, path);
+          abs = sourceAbs;
         }
         await fs.mkdir(dir, { recursive: true }).catch(() => {});
         const keyId = `${hashString(on ? `${on}:${path}` : abs)}-${Date.now()}`;
@@ -1702,11 +1756,22 @@ export default class Files extends View {
         const nextIndex = pages.reduce((n, p) => Math.max(n, p.page), 0);
         this.doc = { kind: "pdf", total, key: keyId, abs, dir, pages, nextIndex, error: null, nextError: null, loadingMore: false, remoteSource: sourceTemp };
         sourceTemp = null;
+        if (signature) {
+          this.pdfCache.set(cacheKey, { signature, doc: this.doc });
+          if (this.pdfCache.size > 8) this.pdfCache.delete(this.pdfCache.keys().next().value);
+        }
       } catch (e) {
         if (this.isCurrent(token, path, context)) this.doc = { kind: "pdf", error: errText(e, "PDF rendering failed"), pages: [], total: 0 };
       } finally {
         if (sourceTemp) await fs.unlink(sourceTemp).catch(() => {});
         if (this.isCurrent(token, path, context)) { this.loadingFile = false; cx.notify(); }
+      }
+      if (this.isCurrent(token, path, context) && this.doc?.kind === "pdf" && !this.doc.error) {
+        for (const delay of [80, 250, 600]) {
+          cx.timer.after(delay, () => {
+            if (this.isCurrent(token, path, context) && this.doc?.kind === "pdf") cx.notify();
+          });
+        }
       }
     });
   }
@@ -1732,6 +1797,13 @@ export default class Files extends View {
       } finally {
         doc.loadingMore = false;
         if (this.isCurrent(token, path, context)) cx.notify();
+      }
+      if (this.isCurrent(token, path, context) && this.doc === doc) {
+        for (const delay of [80, 250, 600]) {
+          cx.timer.after(delay, () => {
+            if (this.isCurrent(token, path, context) && this.doc === doc) cx.notify();
+          });
+        }
       }
     });
   }
