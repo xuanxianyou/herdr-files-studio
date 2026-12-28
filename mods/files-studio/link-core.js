@@ -186,18 +186,118 @@ export function linkAncestorPaths(click, { maxUp = 4 } = {}) {
   return fromRaw && fromRaw !== fromLinkPath ? tryInput(fromRaw) : [];
 }
 
+/** Parse a trailing :line[:column] or #Lline suffix on reconstructed link text. */
+export function parseLinkTextLocation(text) {
+  const value = String(text ?? "").trim();
+  const hash = /#L(\d+)(?:-L?\d+)?$/i.exec(value);
+  if (hash) return { text: value.slice(0, hash.index).trim(), line: Number(hash[1]), column: null };
+  const match = /:(\d+)(?::(\d+))?$/.exec(value);
+  if (match) return {
+    text: value.slice(0, match.index).trim(),
+    line: Number(match[1]),
+    column: match[2] ? Number(match[2]) : null,
+  };
+  return { text: value, line: null, column: null };
+}
+
+function terminalRowText(row) {
+  if (typeof row === "string") return row;
+  if (Array.isArray(row)) return row.join("");
+  if (typeof row?.text === "string") return row.text;
+  return (row?.cells ?? []).map((cell) => cell?.text ?? "").join("");
+}
+
+/**
+ * TUI output often hard-wraps a long path onto the next terminal row (these
+ * are real row breaks, not terminal soft-wrap flags). If the clicked text is
+ * only one fragment, propose the concatenation with the adjacent rows.
+ * Only a fragment at the end of its row is extended forward, and only one at
+ * the start of its row is prefixed backward. The caller still probes each
+ * candidate on the remote machine before choosing one.
+ */
+export function splitLinkCandidates(raw, rows, { maxContinue = 3, maxBack = 1 } = {}) {
+  const needle = String(raw ?? "").trim();
+  if (!needle) return [];
+  const lines = (rows ?? []).map(terminalRowText).map((line) => String(line).replace(/\s+$/, ""));
+  const out = [];
+  const add = (value) => {
+    const text = String(value ?? "").trim();
+    if (!text || text === needle || out.includes(text)) return;
+    // Prefer candidates that can be absolute paths; suffix-only candidates
+    // remain valid with cwd resolution, so don't discard those either.
+    out.push(text);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const at = line.indexOf(needle);
+    if (at < 0) continue;
+    const endsAtRowEnd = line.slice(at + needle.length).trim() === "";
+    const startsAtRowStart = line.slice(0, at).trim() === "";
+    if (endsAtRowEnd) {
+      let acc = needle;
+      for (let j = i + 1; j < lines.length && j <= i + Math.max(0, maxContinue); j++) {
+        const next = lines[j].trim();
+        if (!next) break;
+        acc += next;
+        add(acc);
+      }
+    }
+    if (startsAtRowStart) {
+      for (let back = 1; back <= Math.max(0, maxBack) && i - back >= 0; back++) {
+        const prev = lines[i - back];
+        for (let p = prev.indexOf("/"); p >= 0; p = prev.indexOf("/", p + 1)) {
+          add(prev.slice(p) + needle);
+        }
+      }
+    }
+  }
+  return out.slice(0, 16);
+}
+
+async function chooseSplitLinkRequest(click, panel, { terminalLines, probe, homeDir, now, nonce }) {
+  const raw = String(click?.link?.raw ?? "").trim();
+  if (!raw) return null;
+  for (const text of splitLinkCandidates(raw, terminalLines)) {
+    const loc = parseLinkTextLocation(text);
+    if (!loc.text) continue;
+    // IMPORTANT: drop Herdr's old link.path — it points at the truncated
+    // fragment, while the completed text is the real path.
+    const candidateClick = {
+      ...click,
+      link: {
+        ...click.link, path: null, raw: loc.text,
+        line: loc.line ?? click.link.line, column: loc.column ?? click.link.column,
+      },
+    };
+    const attempt = buildLinkRequest(candidateClick, panel, { homeDir, now, nonce });
+    if (!attempt) continue;
+    const kind = await probe(attempt.request.absolutePath, attempt.request.on ?? null);
+    if (kind !== "file" && kind !== "dir") continue;
+    const dir = kind === "dir";
+    if (dir === attempt.request.dir) return attempt;
+    return buildLinkRequest(candidateClick, panel, { isDir: dir, homeDir, now, nonce });
+  }
+  return null;
+}
+
 /**
  * Pick the request the link handler should use. It probes the literal path on
- * the link's machine; when that path is missing it tries the ancestor fallback
- * candidates in order and selects the first existing file/directory. `probe`
- * is an I/O primitive supplied by link.js (unit tests pass a fake).
+ * the link's machine; when that path is missing (or is only the directory
+ * prefix of a row-split path) it can retry a completed terminal-row link and
+ * ancestor fallback candidates. `probe` is an I/O primitive supplied by
+ * link.js (unit tests pass a fake).
  */
-export async function chooseLinkRequest(click, panel, { isDir = false, homeDir = null, now = Date.now(), nonce = null, probe = null } = {}) {
+export async function chooseLinkRequest(click, panel, { isDir = false, homeDir = null, now = Date.now(), nonce = null, probe = null, terminalLines = null } = {}) {
   let built = buildLinkRequest(click, panel, { isDir, homeDir, now, nonce });
   if (!built) return null;
-  if (built.request.dir || typeof probe !== "function") return built;
+  if (typeof probe !== "function") return built;
   const machine = built.request.on ?? null;
-  const kind = await probe(built.request.absolutePath, machine);
+  const kind = built.request.dir ? "dir" : await probe(built.request.absolutePath, machine);
+  if ((kind === "missing" || kind === "dir") && Array.isArray(terminalLines) && terminalLines.length) {
+    const completed = await chooseSplitLinkRequest(click, panel, { terminalLines, probe, homeDir, now, nonce });
+    if (completed) return completed;
+  }
+  if (built.request.dir) return built;
   if (kind === "dir") return buildLinkRequest(click, panel, { isDir: true, homeDir, now, nonce });
   if (kind === "missing") {
     // Terminal text often shows a workspace-root-relative path while the

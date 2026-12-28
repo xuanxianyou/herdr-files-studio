@@ -5,6 +5,7 @@ import {
   decodeFileUri, stripLocationSuffix, resolveLinkPath, linkTarget,
   relativeIfInside, filesLayoutTarget, linkNeedsHome, buildLinkRequest, chooseLinkRequest,
   isFreshLinkRequest, LINK_REQUEST_TTL, linkAncestorPaths,
+  splitLinkCandidates, parseLinkTextLocation,
 } from "../mods/files-studio/link-core.js";
 import { treeEntryForPath } from "../mods/files-studio/nav-core.js";
 
@@ -200,6 +201,55 @@ test("chooseLinkRequest probes the literal path and selects the first existing a
   assert.equal(dirBuilt.request.dir, true);
   assert.equal(dirBuilt.request.root, "/Users/tester/workspace/mission-control/notes");
   assert.equal(dirBuilt.request.path, "");
+});
+
+test("terminal row breaks can be recombined into the real link path", () => {
+  const rows = [
+    "  • 雷达图：/work/proj/charts/",
+    "    radar.png",
+    "  • 文档：/work/proj/notes/2026-长文",
+    "    规划.md:86",
+  ];
+  assert.ok(splitLinkCandidates("/work/proj/charts/", rows).includes("/work/proj/charts/radar.png"));
+  assert.ok(splitLinkCandidates("/work/proj/notes/2026-长文", rows).includes("/work/proj/notes/2026-长文规划.md:86"));
+  assert.ok(splitLinkCandidates("规划.md:86", rows).includes("/work/proj/notes/2026-长文规划.md:86"));
+  assert.deepEqual(parseLinkTextLocation("/work/proj/notes/plan.md:86:4"), {
+    text: "/work/proj/notes/plan.md", line: 86, column: 4,
+  });
+  assert.deepEqual(parseLinkTextLocation("/work/proj/notes/plan.md#L86"), {
+    text: "/work/proj/notes/plan.md", line: 86, column: null,
+  });
+});
+
+test("chooseLinkRequest prefers a completed row-split file over its directory prefix", async () => {
+  const click = {
+    link: { kind: "file", raw: "/work/proj/charts/", path: null },
+    source: { machine: null, cwd: "/work/proj", terminal: "t1" },
+  };
+  const rows = ["  • image: /work/proj/charts/", "    radar.png"];
+  const probe = async (path) => path === "/work/proj/charts/radar.png" ? "file" : "missing";
+  const panel = filesLayoutTarget(studioLayout);
+  const built = await chooseLinkRequest(click, panel, {
+    now: 80, nonce: "split", probe, terminalLines: rows,
+  });
+  assert.equal(built.request.absolutePath, "/work/proj/charts/radar.png");
+  assert.equal(built.request.root, "/work/proj/charts");
+  assert.equal(built.request.path, "radar.png");
+  assert.equal(built.request.dir, false);
+});
+
+test("chooseLinkRequest reconstructs a mid-name split document link with its line suffix", async () => {
+  const click = {
+    link: { kind: "file", raw: "/work/proj/notes/2026-长文", path: null },
+    source: { machine: null, cwd: "/work/proj", terminal: "t1" },
+  };
+  const rows = ["  • doc: /work/proj/notes/2026-长文", "    规划.md:86"];
+  const probe = async (path) => path === "/work/proj/notes/2026-长文规划.md" ? "file" : "missing";
+  const built = await chooseLinkRequest(click, filesLayoutTarget(studioLayout), {
+    now: 81, nonce: "split-doc", probe, terminalLines: rows,
+  });
+  assert.equal(built.request.absolutePath, "/work/proj/notes/2026-长文规划.md");
+  assert.equal(built.request.line, 86);
 });
 
 test("tree click resolves virtual-list row keys back to loaded entries", () => {

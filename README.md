@@ -16,7 +16,7 @@
 - **搜索替换**：`rg` 优先、`grep` 回退；支持 regex、大小写敏感和 Replace All；结果与替换都用安全 CAS；新查询会真正取消旧搜索进程。
 - **终端文件链接**：Cmd/Ctrl-click 终端里的文件或目录路径，右侧 Files 自动跳到对应目录并打开（支持 `:line:column`）；相对路径按终端 cwd 解析，找不到时沿 cwd 的父目录逐级寻找同一相对路径（例如在子目录里写的项目根相对路径）。
 - **交给 Agent**：在源码、Markdown 预览或日志里选中内容，点击底部 `Ask agent →`，会把文件路径、行号和选区代码填入当前 tab 的 Agent 终端输入框；文件栏的 `Send path →` 可只发送文件引用。未保存时先走 `Save & send →`（CAS），不自动按 Enter。
-- **性能/安全**：大于 2 MiB 的文本先显示闸门；Markdown 500 块 / 24 图预算；JSON/CSV/文件树/日志都有节点上限或虚拟列表；图片有并发加载；公式和预览后台渐进加载。
+- **性能/安全**：大于 2 MiB 的文本先显示闸门；Markdown 500 块 / 24 图预算；JSON/CSV/文件树/日志都有节点上限或虚拟列表；图片有并发加载；远端静态图片优先缩到 900px WebP（Pillow 不可用时回退整图），并在解码完成后补一次重绘；公式和预览后台渐进加载。
 - **语义色**：文件类型通过主题 token 的蓝 / 紫 / 青 / 绿 / 琥珀 / 珊瑚红分组着色，不增加图标；激活 tab 和文件元信息也取同一语义色。
 
 ## 主题
@@ -33,7 +33,7 @@
    - layout 根对象加 `"link_handlers": ["files-studio"]`
 3. `herdr-app do layout.switch '{"name":"theme-studio-folders-studio"}'`。
 
-可选依赖：`rg`（搜索）；Python 3 + `matplotlib`（数学公式）；远端写盘需要本机 `hc` 及远端 Python 或 sha256 工具。
+可选依赖：`rg`（搜索）；Python 3 + `matplotlib`（数学公式）；`Pillow`（远端静态图片缩略加速，缺失时回退整图）；远端写盘需要本机 `hc` 及远端 Python 或 sha256 工具。
 
 ## 快捷键
 
@@ -54,7 +54,7 @@
 ## 开发
 
 ```sh
-npm test          # 111 tests
+npm test          # 114 tests
 npm run bench     # parser benchmarks
 herdr-app check mods/files-studio
 herdr-app check mods/project-search

@@ -112,6 +112,40 @@ const PER_FOLDER = 500, TOTAL = 5000;
 
 const MAX_TEXT = 400000;
 const MAX_REMOTE_IMAGE_BYTES = 4 * 1024 * 1024;
+// Remote images in this panel are displayed at pane size, so transferring a
+// 3000px+ source as base64 is both slow and pointless. Prefer a downscaled
+// WebP when Pillow exists on the remote machine; fall back to the old full
+// transfer if not. This only applies to remote static raster images.
+const REMOTE_IMAGE_PREVIEW_PY = `
+import base64, io, os, sys
+from PIL import Image
+p = sys.argv[1]
+limit = int(sys.argv[2])
+maxdim = int(sys.argv[3])
+size = os.path.getsize(p)
+if size == 0:
+    raise SystemExit("Image is empty")
+if size > limit:
+    raise SystemExit("Image is too large for remote preview")
+im = Image.open(p)
+im.load()
+w, h = im.size
+if max(w, h) > maxdim:
+    scale = maxdim / max(w, h)
+    try:
+        resample = Image.Resampling.LANCZOS
+    except AttributeError:
+        resample = Image.LANCZOS
+    im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), resample)
+if im.mode == "P":
+    im = im.convert("RGBA")
+elif im.mode not in ("RGB", "RGBA", "L", "LA"):
+    has_alpha = "A" in im.getbands() or "transparency" in im.info
+    im = im.convert("RGBA" if has_alpha else "RGB")
+out = io.BytesIO()
+im.save(out, format="WEBP", quality=85, method=4)
+sys.stdout.buffer.write(base64.b64encode(out.getvalue()))
+`;
 const MAX_REMOTE_PDF_BYTES = 5 * 1024 * 1024;
 const MD_MAX_WIDTH = 760, MD_PAD_X = 18;
 // Reading font follows the Herdr UI font (settings().ui_font, else Geist).
@@ -1316,6 +1350,23 @@ export default class Files extends View {
     return r?.code === 0 ? parseSipsSize(r.stdout) : null;
   }
 
+  async fetchRemoteImagePreview(absPath, on, maxDim) {
+    const r = await exec("python3", [
+      "-c", REMOTE_IMAGE_PREVIEW_PY, absPath, String(MAX_REMOTE_IMAGE_BYTES), String(maxDim),
+    ], { on, timeout: 30000 });
+    if (r.code !== 0) throw new Error(errText(r.stderr, "Remote image thumbnail failed"));
+    const b64 = String(r.stdout ?? "").replace(/\s+/g, "");
+    if (!b64) throw new Error("Remote image thumbnail is empty");
+    const bytes = Buffer.from(b64, "base64");
+    if (!bytes.length) throw new Error("Remote image thumbnail is empty");
+    const dir = stageDir();
+    await fs.mkdir(dir, { recursive: true }).catch(() => {});
+    const name = `img-${hashString(`${on}:${absPath}`)}-${Date.now()}.webp`;
+    const local = `${dir}/${name}`;
+    await fs.writeFile(local, bytes);
+    return { local, rel: `${STAGE_REL}/${name}`, size: bytes.length };
+  }
+
   async stageImage(absPath, relHint, on = null) {
     const dir = stageDir();
     await fs.mkdir(dir, { recursive: true }).catch(() => {});
@@ -1323,7 +1374,16 @@ export default class Files extends View {
     const safeExt = /^[a-z0-9]{1,8}$/i.test(ext) ? ext.toLowerCase() : "img";
     let local, rel;
     if (on) {
-      const fetched = await this.fetchRemoteFile(absPath, on, safeExt, MAX_REMOTE_IMAGE_BYTES, "img", "Image");
+      let fetched = null;
+      const canThumb = !["svg", "gif", "webp"].includes(safeExt);
+      if (canThumb) {
+        // 900px is the sweet spot for this panel: much larger thumbnails still make
+        // Herdr's image paint noticeably late even though transfer is faster.
+        const maxDim = 900;
+        try { fetched = await this.fetchRemoteImagePreview(absPath, on, maxDim); }
+        catch { fetched = null; }
+      }
+      if (!fetched) fetched = await this.fetchRemoteFile(absPath, on, safeExt, MAX_REMOTE_IMAGE_BYTES, "img", "Image");
       local = fetched.local;
       rel = fetched.rel;
     } else {
@@ -1599,6 +1659,16 @@ export default class Files extends View {
         if (this.isCurrent(token, path, context)) this.doc = { kind: "image", ext, error: errText(e, "Cannot preview this image") };
       } finally {
         if (this.isCurrent(token, path, context)) { this.loadingFile = false; cx.notify(); }
+      }
+      // The image element decodes asynchronously after this frame. Without a
+      // follow-up notify the JPEG/WebP/PNG stays blank (showing the old doc)
+      // until some unrelated event re-renders the view.
+      if (this.isCurrent(token, path, context)) {
+        for (const delay of [80, 250, 600]) {
+          cx.timer.after(delay, () => {
+            if (this.isCurrent(token, path, context) && this.doc?.kind === "image") cx.notify();
+          });
+        }
       }
     });
   }
