@@ -150,30 +150,6 @@ sys.stdout.buffer.write(base64.b64encode(out.getvalue()))
 const MAX_REMOTE_PDF_BYTES = 5 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 const DOWNLOAD_DIR_KEY = "files-studio.download-dir.v1";
-// macOS native Save panel: name prefilled, folder editable, existing target gets
-// the system Replace/Cancel confirmation. Cancel returns {cancelled:true}.
-const DOWNLOAD_SAVE_PANEL_JXA = `
-ObjC.import("AppKit");
-function run(argv) {
-  try {
-    var name = String(argv[0] || "download");
-    var dir = String(argv[1] || "");
-    var panel = $.NSSavePanel.savePanel;
-    panel.title = "Download " + name;
-    panel.prompt = "Download";
-    panel.nameFieldStringValue = name;
-    panel.canCreateDirectories = true;
-    if (dir) panel.directoryURL = $.NSURL.fileURLWithPath(dir);
-    var response = panel.runModal;
-    if (Number(response) !== Number($.NSModalResponseOK)) return JSON.stringify({ ok: false, cancelled: true });
-    var url = panel.URL;
-    if (!url || url.isNil()) return JSON.stringify({ ok: false, error: "No save location selected" });
-    return JSON.stringify({ ok: true, path: ObjC.unwrap(url.path) });
-  } catch (e) {
-    return JSON.stringify({ ok: false, error: String(e) });
-  }
-}
-`;
 const MD_MAX_WIDTH = 760, MD_PAD_X = 18;
 // Reading font follows the Herdr UI font (settings().ui_font, else Geist).
 // Cache is keyed by font + theme so changing either never reuses an old family.
@@ -276,7 +252,7 @@ export default class Files extends View {
     this.mathDiskIndex = null; this.mathManifest = null; this.mathManifestDirty = false;
     this.stageCleanup = null;
     this.markdownCache = new Map();
-    this.downloadBusy = false; this.downloadStage = null; this.downloadNotice = null;
+    this.downloadBusy = false; this.downloadStage = null; this.downloadNotice = null; this.downloadDialog = null;
     this.imageStageCache = new Map();
     this.pdfCache = new Map();
     this.selection = null; this.selectionGen = 0; this.selectionBusy = false;
@@ -323,6 +299,15 @@ export default class Files extends View {
       this.outlineQuery = this.outlineInput.value();
       cx.notify();
     });
+    this.downloadInput = InputState.new({ placeholder: "File name" });
+    this.downloadInput.on("change", (_e, cx) => {
+      if (!this.downloadDialog) return;
+      this.downloadDialog.name = this.downloadInput.value();
+      this.downloadDialog.conflict = false;
+      this.downloadDialog.error = null;
+      cx.notify();
+    });
+    this.downloadInput.on("submit", (_e, cx) => { if (this.downloadDialog) this.confirmDownload(cx); });
     const pendingOpen = shared("files-studio.open");
     // A fresh link request set just before layout.show/select mounts this view
     // must be consumed; an older project-search request stays ignored as before.
@@ -380,6 +365,7 @@ export default class Files extends View {
     try { this.tabsScroll?.release(); } catch { /* already released */ }
     try { this.logScroll?.release(); } catch { /* already released */ }
     try { this.outlineInput?.release(); } catch { /* already released */ }
+    try { this.downloadInput?.release(); } catch { /* already released */ }
     this.clearSelectionState();
     this.selectionKey = null;
     try { this.dirInput?.release(); } catch { /* already released */ }
@@ -1529,7 +1515,7 @@ export default class Files extends View {
     }
     if (opts.keepNotice !== true) this.saveNotice = null;
     this.file = path; this.fileError = null; this.doc = null; this.fileKind = null;
-    this.downloadNotice = null;
+    this.downloadNotice = null; this.downloadDialog = null;
     this.loadingFile = false; this.mode = null;
     this.highlightPath = null; this.revealRow = null; this.navError = null;
     this.outlineActive = null; this.outlineJump = null; this.outlineQuery = "";
@@ -2464,6 +2450,13 @@ export default class Files extends View {
   onRootKey(e, cx) {
     const ks = String(e.keystroke ?? "");
     const key = e.key;
+    if (this.downloadDialog) {
+      if (key === "escape" || ks === "escape") {
+        cx.stop_propagation();
+        this.closeDownloadDialog(cx);
+      }
+      return;
+    }
     if ((ks === "cmd-o" || ks === "ctrl-o") && this.root) {
       cx.stop_propagation();
       this.openQuickOpen(cx);
@@ -2719,12 +2712,11 @@ export default class Files extends View {
   downloadButton(t) {
     if (!this.on || !this.file) return null;
     const busy = this.downloadBusy;
-    const choosing = this.downloadStage === "choose";
     return this.navButton(t, "files-download", svg("mods/files-studio/download.svg").size(14).flex_none(), {
       enabled: !busy,
-      tip: busy ? (choosing ? "Choose where to save…" : "Downloading…") : "Download to local…",
-      labelText: busy ? (choosing ? "Choosing save location" : "Downloading file to computer") : "Download file to computer",
-      onClick: (_e, cx) => this.downloadFile(cx),
+      tip: busy ? "Downloading…" : "Download to local…",
+      labelText: busy ? "Downloading file to computer" : "Download file to computer",
+      onClick: (_e, cx) => this.openDownloadDialog(cx),
     });
   }
 
@@ -2733,94 +2725,177 @@ export default class Files extends View {
       const saved = localStorage.getItem(DOWNLOAD_DIR_KEY);
       if (saved) return saved;
     } catch { /* storage unavailable */ }
-    const h = String(home() || "").replace(/\/+$/, "");
-    return h ? `${h}/Downloads` : "";
+    try {
+      const h = String(home() || "").replace(/\/+$/, "");
+      return h ? `${h}/Downloads` : "";
+    } catch { return ""; }
   }
 
-  async chooseDownloadLocation(path) {
-    const name = downloadFileName(baseName(path) || "download");
-    if (window()?.platform === "macos") {
-      const r = await exec("osascript", ["-l", "JavaScript", "-e", DOWNLOAD_SAVE_PANEL_JXA, name, this.downloadStartDirectory()], { timeout: 600000 });
-      let out = null;
-      for (const line of String(r.stdout ?? "").trim().split("\n").reverse()) {
-        if (!line.trim()) continue;
-        try { out = JSON.parse(line.trim()); break; } catch { /* keep looking */ }
+  openDownloadDialog(cx) {
+    if (!this.file || !this.on || this.downloadDialog || this.downloadBusy) return;
+    const name = downloadFileName(baseName(this.file) || "download");
+    this.downloadDialog = {
+      path: this.file, root: this.root, on: this.on, doc: this.doc,
+      name, directory: this.downloadStartDirectory(), conflict: false, error: null,
+    };
+    try { this.downloadInput.set_value(name); } catch { /* gone */ }
+    try { this.downloadInput.focus(); } catch { /* best effort */ }
+    cx.notify();
+    cx.timer.after(20, () => {
+      if (this.downloadDialog) try { this.downloadInput.focus(); } catch { /* gone */ }
+    });
+  }
+
+  closeDownloadDialog(cx) {
+    if (!this.downloadDialog) return;
+    this.downloadDialog = null;
+    try { this.downloadInput.blur(); } catch { /* gone */ }
+    try { this.handle.focus(); } catch { /* best effort */ }
+    cx?.notify?.();
+  }
+
+  async pickDownloadFolder(cx) {
+    const dialog = this.downloadDialog;
+    if (!dialog || this.downloadBusy) return;
+    try {
+      const dir = await pickFolder({ prompt: "Choose download folder" });
+      if (!dir || this.downloadDialog !== dialog) return;
+      dialog.directory = String(dir).replace(/\/+$/, "") || String(dir);
+      dialog.conflict = false;
+      dialog.error = null;
+      try { localStorage.setItem(DOWNLOAD_DIR_KEY, dialog.directory); } catch { /* storage unavailable */ }
+      cx.notify();
+      cx.timer.after(20, () => { if (this.downloadDialog === dialog) try { this.downloadInput.focus(); } catch { /* gone */ } });
+    } catch (e) {
+      if (this.downloadDialog === dialog) {
+        dialog.error = errText(e, "Could not open the folder picker");
+        cx.notify();
       }
-      if (out?.cancelled) return null;
-      if (!out?.ok || !out.path) throw new Error(out?.error || String(r.stderr ?? "").trim() || "Could not open the save dialog");
-      try { const dir = parentDir(out.path); if (dir && dir !== "." && dir !== "/") localStorage.setItem(DOWNLOAD_DIR_KEY, dir); } catch { /* storage unavailable */ }
-      return out.path;
     }
-    const dir = await pickFolder({ prompt: "Choose download folder" });
-    if (!dir) return null;
-    for (let n = 1; n < 10000; n++) {
-      const candidate = `${dir}/${numberedDownloadName(name, n)}`;
-      const exists = await exec("sh", ["-c", 'test -e "$1"', "files", candidate], { timeout: 5000 });
-      if (exists.code !== 0) return candidate;
-    }
-    throw new Error("Too many copies already exist in the chosen folder");
   }
 
-  async downloadFile(cx) {
-    if (!this.file || !this.on || this.downloadBusy) return;
-    const path = this.file, root = this.root, on = this.on, doc = this.doc;
+  async confirmDownload(cx) {
+    const dialog = this.downloadDialog;
+    if (!dialog || this.downloadBusy) return;
+    const name = String(this.downloadInput.value() ?? "").trim();
+    if (!name || name === "." || name === "..") {
+      dialog.error = "Enter a file name.";
+      cx.notify();
+      return;
+    }
+    if (/[\\/]/.test(name)) {
+      dialog.error = "File name cannot contain / or \\.";
+      cx.notify();
+      return;
+    }
+    if (!dialog.directory) {
+      dialog.error = "Choose a download folder first.";
+      cx.notify();
+      return;
+    }
+    dialog.name = name;
+    dialog.error = null;
+    const target = `${dialog.directory.replace(/\/+$/, "")}/${name}`;
+    let exists = false;
+    try {
+      const r = await exec("sh", ["-c", 'test -e "$1"', "files", target], { timeout: 5000 });
+      exists = r.code === 0;
+    } catch { /* checked again by the copy below */ }
+    if (this.downloadDialog !== dialog) return;
+    if (exists && !dialog.conflict) {
+      dialog.conflict = true;
+      cx.notify();
+      return;
+    }
+    this.downloadDialog = null;
+    try { this.downloadInput.blur(); this.handle.focus(); } catch { /* best effort */ }
+    await this.beginDownload(dialog, target, cx);
+  }
+
+  async beginDownload(dialog, target, cx) {
+    const { path, root, on } = dialog;
+    const doc = dialog.doc && dialog.doc.kind === "pdf" ? dialog.doc : (this.file === path ? this.doc : null);
     this.downloadBusy = true;
+    this.downloadStage = "save";
     this.downloadNotice = null;
     cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        this.downloadStage = "choose";
-        cx.notify();
-        const target = await this.chooseDownloadLocation(path);
-        if (!target) {
-          this.downloadBusy = false; this.downloadStage = null;
-          cx.notify();
-          return;
-        }
-        this.downloadStage = "save";
-        cx.notify();
-        let bytes = null;
-        // PDF preview already fetched the untouched source PDF for PDFKit. Reuse
-        // that exact file instead of transferring it a second time.
-        if (doc?.kind === "pdf" && doc.remoteSource) {
-          try { bytes = await fs.readFile(doc.remoteSource); } catch { bytes = null; }
-        }
-        if (!bytes) {
-          const abs = under(root, path);
-          const sr = await exec("sh", ["-c", 'wc -c < "$1"', "files", abs], { on, timeout: 15000 });
-          if (sr.code !== 0) throw new Error(errText(sr.stderr, "Cannot check file size"));
-          const size = Number(String(sr.stdout ?? "").trim());
-          if (!Number.isFinite(size) || size < 0) throw new Error("Cannot check file size");
-          if (size === 0) throw new Error("File is empty");
-          if (size > MAX_DOWNLOAD_BYTES) throw new Error(`File is too large to download (${formatCount(size)} bytes; limit 64 MiB)`);
-          const r = await exec("sh", ["-c", 'base64 < "$1"', "files", abs], { on, timeout: 120000 });
-          if (r.code !== 0) throw new Error(errText(r.stderr, "Cannot read remote file"));
-          bytes = Buffer.from(String(r.stdout ?? "").replace(/\s+/g, ""), "base64");
-          if (bytes.length !== size) throw new Error("Download transfer was incomplete");
-        }
-        // Herdr's fs module only writes inside appHome (mods cannot grant
-        // themselves other roots); local process execution is unrestricted,
-        // so use it for the final copy into the user's chosen destination.
-        const temp = `${stageDir()}/download-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
-        await fs.writeFile(temp, bytes);
-        try {
-          const cp = await exec("cp", [temp, target], { timeout: 30000 });
-          if (cp.code !== 0) throw new Error(errText(cp.stderr, "Cannot save file"));
-        } finally {
-          await fs.unlink(temp).catch(() => {});
-        }
-        this.downloadBusy = false; this.downloadStage = null;
-        this.downloadNotice = { ok: true, title: "Downloaded", detail: target, path: target };
-        cx.notify();
-        notify({ title: "Downloaded", body: target });
-      } catch (e) {
-        const detail = errText(e, "Could not download this file");
-        this.downloadBusy = false; this.downloadStage = null;
-        this.downloadNotice = { ok: false, title: "Download failed", detail };
-        cx.notify();
-        notify({ title: "Download failed", body: detail, level: "error" });
+    try {
+      let bytes = null;
+      // PDF preview already fetched the untouched source PDF for PDFKit. Reuse
+      // that exact file instead of transferring it a second time.
+      if (doc?.kind === "pdf" && doc.remoteSource) {
+        try { bytes = await fs.readFile(doc.remoteSource); } catch { bytes = null; }
       }
-    });
+      if (!bytes) {
+        const abs = under(root, path);
+        const sr = await exec("sh", ["-c", 'wc -c < "$1"', "files", abs], { on, timeout: 15000 });
+        if (sr.code !== 0) throw new Error(errText(sr.stderr, "Cannot check file size"));
+        const size = Number(String(sr.stdout ?? "").trim());
+        if (!Number.isFinite(size) || size < 0) throw new Error("Cannot check file size");
+        if (size === 0) throw new Error("File is empty");
+        if (size > MAX_DOWNLOAD_BYTES) throw new Error(`File is too large to download (${formatCount(size)} bytes; limit 64 MiB)`);
+        const r = await exec("sh", ["-c", 'base64 < "$1"', "files", abs], { on, timeout: 120000 });
+        if (r.code !== 0) throw new Error(errText(r.stderr, "Cannot read remote file"));
+        bytes = Buffer.from(String(r.stdout ?? "").replace(/\s+/g, ""), "base64");
+        if (bytes.length !== size) throw new Error("Download transfer was incomplete");
+      }
+      // Herdr's fs module only writes inside appHome (mods cannot grant
+      // themselves other roots); local process execution is unrestricted,
+      // so use it for the final copy into the user's chosen destination.
+      const temp = `${stageDir()}/download-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+      await fs.writeFile(temp, bytes);
+      try {
+        const cp = await exec("cp", [temp, target], { timeout: 30000 });
+        if (cp.code !== 0) throw new Error(errText(cp.stderr, "Cannot save file"));
+      } finally {
+        await fs.unlink(temp).catch(() => {});
+      }
+      try { localStorage.setItem(DOWNLOAD_DIR_KEY, String(dialog.directory)); } catch { /* storage unavailable */ }
+      this.downloadBusy = false; this.downloadStage = null;
+      this.downloadNotice = { ok: true, title: "Downloaded", detail: target, path: target };
+      cx.notify();
+      notify({ title: "Downloaded", body: target });
+    } catch (e) {
+      const detail = errText(e, "Could not download this file");
+      this.downloadBusy = false; this.downloadStage = null;
+      this.downloadNotice = { ok: false, title: "Download failed", detail };
+      cx.notify();
+      notify({ title: "Download failed", body: detail, level: "error" });
+    }
+  }
+
+  downloadDialogOverlay(t, cx) {
+    const d = this.downloadDialog;
+    if (!d) return null;
+    const name = String(this.downloadInput.value() ?? "");
+    const confirmLabel = d.conflict ? "Replace" : "Download";
+    return v_flex().id("files-download-backdrop").absolute().inset_0().items_center().justify_center().px(14).bg(t.canvas)
+      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.closeDownloadDialog(cx); })
+      .child(v_flex().id("files-download-dialog").w_full().max_w(480).rounded(10).overflow_hidden()
+        .bg(t.popover).border_1().border_color(t.border).shadow_lg()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(h_flex().id("files-download-head").h(38).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
+          .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child("Download to local"))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(baseName(d.path)))
+          .child(div().id("files-download-dialog-close").w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4)
+            .cursor_pointer().text_size(13).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .accessibility_label("Cancel download").on_click((_e, cx) => this.closeDownloadDialog(cx)).child("×")))
+        .child(v_flex().p(12).gap(8)
+          .child(div().text_size(11).text_color(t.muted).child("File name"))
+          .child(h_flex().id("files-download-name").h(30).px(8).flex_none().items_center().rounded(6)
+            .border_1().border_color(t.input).bg(t.background)
+            .child(Input.new(this.downloadInput).flex_1().min_w(0).h_full().text_size(12).text_color(t.foreground)))
+          .child(div().text_size(11).text_color(t.muted).child("Save in"))
+          .child(h_flex().gap(6).items_center()
+            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).tooltip(d.directory).child(d.directory))
+            .child(this.actionButton(t, "files-download-folder", "Change…", true, () => this.pickDownloadFolder(cx))))
+          .when(Boolean(d.conflict), (el) => el.child(div().id("files-download-conflict").rounded(5).px(8).py(5)
+            .border_1().border_color(t.ansi3).text_size(11).text_color(t.ansi3)
+            .child(`A file named “${name}” already exists. Choose Replace to overwrite it.`)))
+          .when(Boolean(d.error), (el) => el.child(div().id("files-download-error").text_size(11).text_color(t.blocked).child(d.error))))
+        .child(h_flex().flex_none().px(12).py(8).gap(6).justify_end().border_t(1).border_color(t.border)
+          .child(this.actionButton(t, "files-download-cancel", "Cancel", true, () => this.closeDownloadDialog(cx)))
+          .child(this.actionButton(t, "files-download-confirm", confirmLabel, true, () => this.confirmDownload(cx), true))));
   }
 
   toolbar(t) {
@@ -3923,5 +3998,6 @@ export default class Files extends View {
         .when(treeRows.length === 0, el => el.child(this.treeEmptyState(t)))
         .when(this.limited, el => el.child(div().px(10).py(6).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.fileView(t, font, cx)))
+      .when(Boolean(this.downloadDialog), el => el.child(this.downloadDialogOverlay(t, cx)))
   }
 }
