@@ -2826,6 +2826,11 @@ export default class Files extends View {
       if (doc?.kind === "pdf" && doc.remoteSource) {
         try { bytes = await fs.readFile(doc.remoteSource); } catch { bytes = null; }
       }
+      if (!bytes && dialog.path === this.file && !this.fileTruncated && this.encodingWarning === 0 && typeof this.loadedRaw === "string") {
+        // The preview already holds the exact complete UTF-8 disk text. Use it
+        // instead of a second remote wc/base64 roundtrip for Markdown/text.
+        bytes = Buffer.from(this.loadedRaw, "utf8");
+      }
       if (!bytes) {
         const abs = under(root, path);
         const sr = await exec("sh", ["-c", 'wc -c < "$1"', "files", abs], { on, timeout: 15000 });
