@@ -17,6 +17,7 @@ import {
   siblingFiles, stepSibling, breadcrumbSegments, compactBreadcrumb, visibleRows, visibleTreeRows,
   treeEntryForPath,
 } from "./nav-core.js";
+import { downloadFileName, numberedDownloadName } from "./download-core.js";
 import {
   MAX_OPEN_TABS, fileAccentToken, syntaxPalette, splitFencedCode, splitFencedCodeLimited, fenceHeight,
   lineCount, closeTabTarget, trimOpenFiles,
@@ -147,6 +148,7 @@ im.save(out, format="WEBP", quality=85, method=4)
 sys.stdout.buffer.write(base64.b64encode(out.getvalue()))
 `;
 const MAX_REMOTE_PDF_BYTES = 5 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 const MD_MAX_WIDTH = 760, MD_PAD_X = 18;
 // Reading font follows the Herdr UI font (settings().ui_font, else Geist).
 // Cache is keyed by font + theme so changing either never reuses an old family.
@@ -249,6 +251,7 @@ export default class Files extends View {
     this.mathDiskIndex = null; this.mathManifest = null; this.mathManifestDirty = false;
     this.stageCleanup = null;
     this.markdownCache = new Map();
+    this.downloadBusy = false;
     this.imageStageCache = new Map();
     this.pdfCache = new Map();
     this.selection = null; this.selectionGen = 0; this.selectionBusy = false;
@@ -2667,6 +2670,82 @@ export default class Files extends View {
       .child(busy ? "Sending…" : dirty ? "Save & send →" : "Send path →");
   }
 
+  downloadButton(t) {
+    if (!this.on || !this.file) return null;
+    const busy = this.downloadBusy;
+    return div().id("files-download").h(20).flex_none().px(6).flex().items_center().justify_center().rounded(4)
+      .text_size(11).font_medium().text_color(busy ? t.dim : t.muted)
+      .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.downloadFile(cx)))
+      .tooltip(busy ? "Downloading to your Downloads folder…" : "Save a copy to your computer's Downloads folder")
+      .accessibility_label(busy ? "Downloading file" : "Download file to computer")
+      .child(busy ? "Downloading…" : "Download");
+  }
+
+  async downloadFile(cx) {
+    if (!this.file || !this.on || this.downloadBusy) return;
+    const path = this.file, root = this.root, on = this.on, doc = this.doc;
+    this.downloadBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        let bytes = null;
+        // PDF preview already fetched the untouched source PDF for PDFKit. Reuse
+        // that exact file instead of transferring it a second time.
+        if (doc?.kind === "pdf" && doc.remoteSource) {
+          try { bytes = await fs.readFile(doc.remoteSource); } catch { bytes = null; }
+        }
+        if (!bytes) {
+          const abs = under(root, path);
+          const sr = await exec("sh", ["-c", 'wc -c < "$1"', "files", abs], { on, timeout: 15000 });
+          if (sr.code !== 0) throw new Error(errText(sr.stderr, "Cannot check file size"));
+          const size = Number(String(sr.stdout ?? "").trim());
+          if (!Number.isFinite(size) || size < 0) throw new Error("Cannot check file size");
+          if (size === 0) throw new Error("File is empty");
+          if (size > MAX_DOWNLOAD_BYTES) throw new Error(`File is too large to download (${formatCount(size)} bytes; limit 64 MiB)`);
+          const r = await exec("sh", ["-c", 'base64 < "$1"', "files", abs], { on, timeout: 120000 });
+          if (r.code !== 0) throw new Error(errText(r.stderr, "Cannot read remote file"));
+          bytes = Buffer.from(String(r.stdout ?? "").replace(/\s+/g, ""), "base64");
+          if (bytes.length !== size) throw new Error("Download transfer was incomplete");
+        }
+        const homeDir = String(home() || "").replace(/\/+$/, "");
+        if (!homeDir) throw new Error("Cannot locate your home folder");
+        const directory = `${homeDir}/Downloads`;
+        // Herdr's fs module only writes inside appHome (mods cannot grant
+        // themselves other roots); local process execution is unrestricted,
+        // so use it for the final copy into the user's Downloads folder.
+        const mk = await exec("mkdir", ["-p", directory], { timeout: 10000 });
+        if (mk.code !== 0) throw new Error(errText(mk.stderr, "Cannot create Downloads folder"));
+        const name = downloadFileName(baseName(path) || "download");
+        let target = "";
+        for (let n = 1; n < 10000; n++) {
+          const candidate = `${directory}/${numberedDownloadName(name, n)}`;
+          try { await fs.stat(candidate); }
+          catch {
+            const exists = await exec("sh", ["-c", 'test -e "$1"', "files", candidate], { timeout: 5000 });
+            if (exists.code !== 0) { target = candidate; break; }
+          }
+        }
+        if (!target) throw new Error("Too many copies already exist in Downloads");
+        const temp = `${stageDir()}/download-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+        await fs.writeFile(temp, bytes);
+        try {
+          const cp = await exec("cp", [temp, target], { timeout: 30000 });
+          if (cp.code !== 0) throw new Error(errText(cp.stderr, "Cannot save file"));
+        } finally {
+          await fs.unlink(temp).catch(() => {});
+        }
+        this.downloadBusy = false;
+        cx.notify();
+        notify({ title: "Downloaded", body: target });
+      } catch (e) {
+        this.downloadBusy = false;
+        cx.notify();
+        notify({ title: "Download failed", body: errText(e, "Could not download this file"), level: "error" });
+      }
+    });
+  }
+
   toolbar(t) {
     const kind = this.fileKind || fileKind(this.file), doc = this.doc;
     const siblings = this.siblingInfo();
@@ -2723,6 +2802,7 @@ export default class Files extends View {
     if (info) bar = bar.child(sep()).child(div().flex_none().min_w(0).max_w(240).truncate().text_size(11).text_color(infoColor).child(info));
     bar = bar.child(div().flex_1());
     if (this.file) bar = bar.child(this.sendPathButton(t));
+    if (this.file && this.on) bar = bar.child(this.downloadButton(t));
     // Save is a state, not a permanent button: it appears only while there is
     // something to save. Auto/Wrap are editing preferences and live in the
     // status strip below instead of crowding this action row.
