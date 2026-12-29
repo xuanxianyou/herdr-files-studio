@@ -276,7 +276,7 @@ export default class Files extends View {
     this.mathDiskIndex = null; this.mathManifest = null; this.mathManifestDirty = false;
     this.stageCleanup = null;
     this.markdownCache = new Map();
-    this.downloadBusy = false; this.downloadStage = null;
+    this.downloadBusy = false; this.downloadStage = null; this.downloadNotice = null;
     this.imageStageCache = new Map();
     this.pdfCache = new Map();
     this.selection = null; this.selectionGen = 0; this.selectionBusy = false;
@@ -1529,6 +1529,7 @@ export default class Files extends View {
     }
     if (opts.keepNotice !== true) this.saveNotice = null;
     this.file = path; this.fileError = null; this.doc = null; this.fileKind = null;
+    this.downloadNotice = null;
     this.loadingFile = false; this.mode = null;
     this.highlightPath = null; this.revealRow = null; this.navError = null;
     this.outlineActive = null; this.outlineJump = null; this.outlineQuery = "";
@@ -2695,6 +2696,26 @@ export default class Files extends View {
       .child(busy ? "Sending…" : dirty ? "Save & send →" : "Send path →");
   }
 
+  downloadBanner(t, cx) {
+    const n = this.downloadNotice;
+    if (!n) return null;
+    return h_flex().id("files-download-notice").h(30).flex_none().px(10).gap(8).items_center()
+      .border_b(1).border_color(t.border).bg(t.raised)
+      .child(div().flex_none().text_size(11).font_medium().text_color(n.ok ? t.ansi2 : t.blocked).child(n.title))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).tooltip(n.detail).child(n.detail))
+      .when(Boolean(n.ok && n.path), (el) => el.child(div().id("files-download-reveal").h(20).flex_none().px(6)
+        .flex().items_center().justify_center().rounded(4).cursor_pointer().text_size(10.5).text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Show the downloaded file in Finder")
+        .accessibility_label("Show downloaded file in Finder")
+        .on_click(() => { try { exec("open", ["-R", n.path]).catch(() => {}); } catch { /* ignored */ } })
+        .child("Show in Finder")))
+      .child(div().id("files-download-notice-dismiss").h(20).flex_none().px(6).flex().items_center().justify_center()
+        .rounded(4).cursor_pointer().text_size(10.5).text_color(t.dim)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .accessibility_label("Dismiss download notification")
+        .on_click((_e, cx) => { this.downloadNotice = null; cx.notify(); }).child("Dismiss"));
+  }
+
   downloadButton(t) {
     if (!this.on || !this.file) return null;
     const busy = this.downloadBusy;
@@ -2744,6 +2765,7 @@ export default class Files extends View {
     if (!this.file || !this.on || this.downloadBusy) return;
     const path = this.file, root = this.root, on = this.on, doc = this.doc;
     this.downloadBusy = true;
+    this.downloadNotice = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -2788,12 +2810,15 @@ export default class Files extends View {
           await fs.unlink(temp).catch(() => {});
         }
         this.downloadBusy = false; this.downloadStage = null;
+        this.downloadNotice = { ok: true, title: "Downloaded", detail: target, path: target };
         cx.notify();
         notify({ title: "Downloaded", body: target });
       } catch (e) {
+        const detail = errText(e, "Could not download this file");
         this.downloadBusy = false; this.downloadStage = null;
+        this.downloadNotice = { ok: false, title: "Download failed", detail };
         cx.notify();
-        notify({ title: "Download failed", body: errText(e, "Could not download this file"), level: "error" });
+        notify({ title: "Download failed", body: detail, level: "error" });
       }
     });
   }
@@ -2928,6 +2953,7 @@ export default class Files extends View {
 
   fileView(t, font, cx) {
     const parts = [this.toolbar(t)];
+    if (this.downloadNotice) parts.push(this.downloadBanner(t, cx));
     if (this.pendingAction) parts.push(this.editGuardBar(t));
     if (this.saveNotice && (this.saveNotice.conflict || this.saveNotice.error)) parts.push(this.saveNoticeBar(t));
     if (this.fileTruncated) {
@@ -2953,7 +2979,7 @@ export default class Files extends View {
 
   contentHeight() {
     const total = this.size?.height ?? 520;
-    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 30 + 24;
+    const chrome = 32 + (this.openFiles?.length ? 30 : 0) + 30 + 24 + (this.downloadNotice ? 30 : 0);
     return Math.max(100, total - chrome - 24);
   }
 
