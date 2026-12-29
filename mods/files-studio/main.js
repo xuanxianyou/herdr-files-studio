@@ -2673,13 +2673,12 @@ export default class Files extends View {
   downloadButton(t) {
     if (!this.on || !this.file) return null;
     const busy = this.downloadBusy;
-    return div().id("files-download").h(20).flex_none().px(6).flex().items_center().justify_center().rounded(4)
-      .text_size(11).font_medium().text_color(busy ? t.dim : t.muted)
-      .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.downloadFile(cx)))
-      .tooltip(busy ? "Downloading to your Downloads folder…" : "Save a copy to your computer's Downloads folder")
-      .accessibility_label(busy ? "Downloading file" : "Download file to computer")
-      .child(busy ? "Downloading…" : "Download");
+    return this.navButton(t, "files-download", svg("mods/files-studio/download.svg").size(14).flex_none(), {
+      enabled: !busy,
+      tip: busy ? "Downloading to ~/Downloads…" : "Download to ~/Downloads",
+      labelText: busy ? "Downloading file to computer" : "Download file to computer",
+      onClick: (_e, cx) => this.downloadFile(cx),
+    });
   }
 
   async downloadFile(cx) {
