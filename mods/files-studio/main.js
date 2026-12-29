@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with multi-format read-only previews.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, appHome, checking, openOverlay, shared, home, run, agents, notify } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, appHome, checking, openOverlay, shared, home, run, agents, notify, pickFolder } from "herdr";
 import * as fs from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
@@ -149,6 +149,31 @@ sys.stdout.buffer.write(base64.b64encode(out.getvalue()))
 `;
 const MAX_REMOTE_PDF_BYTES = 5 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+const DOWNLOAD_DIR_KEY = "files-studio.download-dir.v1";
+// macOS native Save panel: name prefilled, folder editable, existing target gets
+// the system Replace/Cancel confirmation. Cancel returns {cancelled:true}.
+const DOWNLOAD_SAVE_PANEL_JXA = `
+ObjC.import("AppKit");
+function run(argv) {
+  try {
+    var name = String(argv[0] || "download");
+    var dir = String(argv[1] || "");
+    var panel = $.NSSavePanel.savePanel;
+    panel.title = "Download " + name;
+    panel.prompt = "Download";
+    panel.nameFieldStringValue = name;
+    panel.canCreateDirectories = true;
+    if (dir) panel.directoryURL = $.NSURL.fileURLWithPath(dir);
+    var response = panel.runModal;
+    if (Number(response) !== Number($.NSModalResponseOK)) return JSON.stringify({ ok: false, cancelled: true });
+    var url = panel.URL;
+    if (!url || url.isNil()) return JSON.stringify({ ok: false, error: "No save location selected" });
+    return JSON.stringify({ ok: true, path: ObjC.unwrap(url.path) });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: String(e) });
+  }
+}
+`;
 const MD_MAX_WIDTH = 760, MD_PAD_X = 18;
 // Reading font follows the Herdr UI font (settings().ui_font, else Geist).
 // Cache is keyed by font + theme so changing either never reuses an old family.
@@ -251,7 +276,7 @@ export default class Files extends View {
     this.mathDiskIndex = null; this.mathManifest = null; this.mathManifestDirty = false;
     this.stageCleanup = null;
     this.markdownCache = new Map();
-    this.downloadBusy = false;
+    this.downloadBusy = false; this.downloadStage = null;
     this.imageStageCache = new Map();
     this.pdfCache = new Map();
     this.selection = null; this.selectionGen = 0; this.selectionBusy = false;
@@ -2673,12 +2698,46 @@ export default class Files extends View {
   downloadButton(t) {
     if (!this.on || !this.file) return null;
     const busy = this.downloadBusy;
+    const choosing = this.downloadStage === "choose";
     return this.navButton(t, "files-download", svg("mods/files-studio/download.svg").size(14).flex_none(), {
       enabled: !busy,
-      tip: busy ? "Downloading to ~/Downloads…" : "Download to ~/Downloads",
-      labelText: busy ? "Downloading file to computer" : "Download file to computer",
+      tip: busy ? (choosing ? "Choose where to save…" : "Downloading…") : "Download to local…",
+      labelText: busy ? (choosing ? "Choosing save location" : "Downloading file to computer") : "Download file to computer",
       onClick: (_e, cx) => this.downloadFile(cx),
     });
+  }
+
+  downloadStartDirectory() {
+    try {
+      const saved = localStorage.getItem(DOWNLOAD_DIR_KEY);
+      if (saved) return saved;
+    } catch { /* storage unavailable */ }
+    const h = String(home() || "").replace(/\/+$/, "");
+    return h ? `${h}/Downloads` : "";
+  }
+
+  async chooseDownloadLocation(path) {
+    const name = downloadFileName(baseName(path) || "download");
+    if (window()?.platform === "macos") {
+      const r = await exec("osascript", ["-l", "JavaScript", "-e", DOWNLOAD_SAVE_PANEL_JXA, name, this.downloadStartDirectory()], { timeout: 600000 });
+      let out = null;
+      for (const line of String(r.stdout ?? "").trim().split("\n").reverse()) {
+        if (!line.trim()) continue;
+        try { out = JSON.parse(line.trim()); break; } catch { /* keep looking */ }
+      }
+      if (out?.cancelled) return null;
+      if (!out?.ok || !out.path) throw new Error(out?.error || String(r.stderr ?? "").trim() || "Could not open the save dialog");
+      try { const dir = parentDir(out.path); if (dir && dir !== "." && dir !== "/") localStorage.setItem(DOWNLOAD_DIR_KEY, dir); } catch { /* storage unavailable */ }
+      return out.path;
+    }
+    const dir = await pickFolder({ prompt: "Choose download folder" });
+    if (!dir) return null;
+    for (let n = 1; n < 10000; n++) {
+      const candidate = `${dir}/${numberedDownloadName(name, n)}`;
+      const exists = await exec("sh", ["-c", 'test -e "$1"', "files", candidate], { timeout: 5000 });
+      if (exists.code !== 0) return candidate;
+    }
+    throw new Error("Too many copies already exist in the chosen folder");
   }
 
   async downloadFile(cx) {
@@ -2688,6 +2747,16 @@ export default class Files extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        this.downloadStage = "choose";
+        cx.notify();
+        const target = await this.chooseDownloadLocation(path);
+        if (!target) {
+          this.downloadBusy = false; this.downloadStage = null;
+          cx.notify();
+          return;
+        }
+        this.downloadStage = "save";
+        cx.notify();
         let bytes = null;
         // PDF preview already fetched the untouched source PDF for PDFKit. Reuse
         // that exact file instead of transferring it a second time.
@@ -2707,25 +2776,9 @@ export default class Files extends View {
           bytes = Buffer.from(String(r.stdout ?? "").replace(/\s+/g, ""), "base64");
           if (bytes.length !== size) throw new Error("Download transfer was incomplete");
         }
-        const homeDir = String(home() || "").replace(/\/+$/, "");
-        if (!homeDir) throw new Error("Cannot locate your home folder");
-        const directory = `${homeDir}/Downloads`;
         // Herdr's fs module only writes inside appHome (mods cannot grant
         // themselves other roots); local process execution is unrestricted,
-        // so use it for the final copy into the user's Downloads folder.
-        const mk = await exec("mkdir", ["-p", directory], { timeout: 10000 });
-        if (mk.code !== 0) throw new Error(errText(mk.stderr, "Cannot create Downloads folder"));
-        const name = downloadFileName(baseName(path) || "download");
-        let target = "";
-        for (let n = 1; n < 10000; n++) {
-          const candidate = `${directory}/${numberedDownloadName(name, n)}`;
-          try { await fs.stat(candidate); }
-          catch {
-            const exists = await exec("sh", ["-c", 'test -e "$1"', "files", candidate], { timeout: 5000 });
-            if (exists.code !== 0) { target = candidate; break; }
-          }
-        }
-        if (!target) throw new Error("Too many copies already exist in Downloads");
+        // so use it for the final copy into the user's chosen destination.
         const temp = `${stageDir()}/download-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
         await fs.writeFile(temp, bytes);
         try {
@@ -2734,11 +2787,11 @@ export default class Files extends View {
         } finally {
           await fs.unlink(temp).catch(() => {});
         }
-        this.downloadBusy = false;
+        this.downloadBusy = false; this.downloadStage = null;
         cx.notify();
         notify({ title: "Downloaded", body: target });
       } catch (e) {
-        this.downloadBusy = false;
+        this.downloadBusy = false; this.downloadStage = null;
         cx.notify();
         notify({ title: "Download failed", body: errText(e, "Could not download this file"), level: "error" });
       }
