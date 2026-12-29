@@ -2736,7 +2736,7 @@ export default class Files extends View {
     const name = downloadFileName(baseName(this.file) || "download");
     this.downloadDialog = {
       path: this.file, root: this.root, on: this.on, doc: this.doc,
-      name, directory: this.downloadStartDirectory(), conflict: false, checking: false, error: null,
+      name, directory: this.downloadStartDirectory(), conflict: false, checking: false, checkingAt: 0, error: null,
     };
     try { this.downloadInput.set_value(name); } catch { /* gone */ }
     try { this.downloadInput.focus(); } catch { /* best effort */ }
@@ -2778,7 +2778,7 @@ export default class Files extends View {
 
   confirmDownload(cx) {
     const dialog = this.downloadDialog;
-    if (!dialog || this.downloadBusy || dialog.checking) return;
+    if (!dialog || this.downloadBusy || (dialog.checking && Date.now() - (dialog.checkingAt || 0) < 1500)) return;
     const name = String(this.downloadInput.value() ?? "").trim();
     if (!name || name === "." || name === "..") {
       dialog.error = "Enter a file name.";
@@ -2798,6 +2798,7 @@ export default class Files extends View {
     dialog.name = name;
     dialog.error = null;
     dialog.checking = true;
+    dialog.checkingAt = Date.now();
     const target = `${dialog.directory.replace(/\/+$/, "")}/${name}`;
     // Do not carry the click event's cx across awaits: continuing async work on
     // the context from a click that unmounted the dialog can leave the last
@@ -2811,6 +2812,7 @@ export default class Files extends View {
         } catch { /* checked again by the copy below */ }
         if (this.downloadDialog !== dialog) return;
         dialog.checking = false;
+        dialog.checkingAt = 0;
         if (exists && !dialog.conflict) {
           dialog.conflict = true;
           cx.notify();
@@ -2821,6 +2823,7 @@ export default class Files extends View {
         await this.beginDownload(dialog, target, cx);
       } finally {
         dialog.checking = false;
+        dialog.checkingAt = 0;
       }
     });
   }
@@ -2906,14 +2909,14 @@ export default class Files extends View {
           .child(div().text_size(11).text_color(t.muted).child("Save in"))
           .child(h_flex().gap(6).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).tooltip(d.directory).child(d.directory))
-            .child(this.actionButton(t, "files-download-folder", "Change…", true, () => this.pickDownloadFolder(cx))))
+            .child(this.actionButton(t, "files-download-folder", "Change…", true, (_e, ecx) => this.pickDownloadFolder(ecx))))
           .when(Boolean(d.conflict), (el) => el.child(div().id("files-download-conflict").rounded(5).px(8).py(5)
             .border_1().border_color(t.ansi3).text_size(11).text_color(t.ansi3)
             .child(`A file named “${name}” already exists. Choose Replace to overwrite it.`)))
           .when(Boolean(d.error), (el) => el.child(div().id("files-download-error").text_size(11).text_color(t.blocked).child(d.error))))
         .child(h_flex().flex_none().px(12).py(8).gap(6).justify_end().border_t(1).border_color(t.border)
-          .child(this.actionButton(t, "files-download-cancel", "Cancel", true, () => this.closeDownloadDialog(cx)))
-          .child(this.actionButton(t, "files-download-confirm", confirmLabel, true, () => this.confirmDownload(cx), true))));
+          .child(this.actionButton(t, "files-download-cancel", "Cancel", true, (_e, ecx) => this.closeDownloadDialog(ecx)))
+          .child(this.actionButton(t, "files-download-confirm", confirmLabel, true, (_e, ecx) => this.confirmDownload(ecx), true))));
   }
 
   toolbar(t) {
