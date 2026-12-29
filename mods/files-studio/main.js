@@ -2736,7 +2736,7 @@ export default class Files extends View {
     const name = downloadFileName(baseName(this.file) || "download");
     this.downloadDialog = {
       path: this.file, root: this.root, on: this.on, doc: this.doc,
-      name, directory: this.downloadStartDirectory(), conflict: false, error: null,
+      name, directory: this.downloadStartDirectory(), conflict: false, checking: false, error: null,
     };
     try { this.downloadInput.set_value(name); } catch { /* gone */ }
     try { this.downloadInput.focus(); } catch { /* best effort */ }
@@ -2754,29 +2754,31 @@ export default class Files extends View {
     cx?.notify?.();
   }
 
-  async pickDownloadFolder(cx) {
+  pickDownloadFolder(cx) {
     const dialog = this.downloadDialog;
     if (!dialog || this.downloadBusy) return;
-    try {
-      const dir = await pickFolder({ prompt: "Choose download folder" });
-      if (!dir || this.downloadDialog !== dialog) return;
-      dialog.directory = String(dir).replace(/\/+$/, "") || String(dir);
-      dialog.conflict = false;
-      dialog.error = null;
-      try { localStorage.setItem(DOWNLOAD_DIR_KEY, dialog.directory); } catch { /* storage unavailable */ }
-      cx.notify();
-      cx.timer.after(20, () => { if (this.downloadDialog === dialog) try { this.downloadInput.focus(); } catch { /* gone */ } });
-    } catch (e) {
-      if (this.downloadDialog === dialog) {
-        dialog.error = errText(e, "Could not open the folder picker");
+    cx.spawn(async (cx) => {
+      try {
+        const dir = await pickFolder({ prompt: "Choose download folder" });
+        if (!dir || this.downloadDialog !== dialog) return;
+        dialog.directory = String(dir).replace(/\/+$/, "") || String(dir);
+        dialog.conflict = false;
+        dialog.error = null;
+        try { localStorage.setItem(DOWNLOAD_DIR_KEY, dialog.directory); } catch { /* storage unavailable */ }
         cx.notify();
+        cx.timer.after(20, () => { if (this.downloadDialog === dialog) try { this.downloadInput.focus(); } catch { /* gone */ } });
+      } catch (e) {
+        if (this.downloadDialog === dialog) {
+          dialog.error = errText(e, "Could not open the folder picker");
+          cx.notify();
+        }
       }
-    }
+    });
   }
 
-  async confirmDownload(cx) {
+  confirmDownload(cx) {
     const dialog = this.downloadDialog;
-    if (!dialog || this.downloadBusy) return;
+    if (!dialog || this.downloadBusy || dialog.checking) return;
     const name = String(this.downloadInput.value() ?? "").trim();
     if (!name || name === "." || name === "..") {
       dialog.error = "Enter a file name.";
@@ -2795,21 +2797,32 @@ export default class Files extends View {
     }
     dialog.name = name;
     dialog.error = null;
+    dialog.checking = true;
     const target = `${dialog.directory.replace(/\/+$/, "")}/${name}`;
-    let exists = false;
-    try {
-      const r = await exec("sh", ["-c", 'test -e "$1"', "files", target], { timeout: 5000 });
-      exists = r.code === 0;
-    } catch { /* checked again by the copy below */ }
-    if (this.downloadDialog !== dialog) return;
-    if (exists && !dialog.conflict) {
-      dialog.conflict = true;
-      cx.notify();
-      return;
-    }
-    this.downloadDialog = null;
-    try { this.downloadInput.blur(); this.handle.focus(); } catch { /* best effort */ }
-    await this.beginDownload(dialog, target, cx);
+    // Do not carry the click event's cx across awaits: continuing async work on
+    // the context from a click that unmounted the dialog can leave the last
+    // rendered frame stuck on "Downloading…". A spawned task owns a valid cx.
+    cx.spawn(async (cx) => {
+      try {
+        let exists = false;
+        try {
+          const r = await exec("sh", ["-c", 'test -e "$1"', "files", target], { timeout: 5000 });
+          exists = r.code === 0;
+        } catch { /* checked again by the copy below */ }
+        if (this.downloadDialog !== dialog) return;
+        dialog.checking = false;
+        if (exists && !dialog.conflict) {
+          dialog.conflict = true;
+          cx.notify();
+          return;
+        }
+        this.downloadDialog = null;
+        try { this.downloadInput.blur(); this.handle.focus(); } catch { /* best effort */ }
+        await this.beginDownload(dialog, target, cx);
+      } finally {
+        dialog.checking = false;
+      }
+    });
   }
 
   async beginDownload(dialog, target, cx) {
