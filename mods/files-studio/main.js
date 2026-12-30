@@ -1160,28 +1160,23 @@ export default class Files extends View {
         }
         if (pending) { cx.notify(); return; }
         if (!this.editDirty) {
-          if (auto) {
-            // Keep the live editor (cursor/undo) for auto-save; mark cached
-            // previews stale so a later Preview switch reloads saved content.
-            this.loadedRaw = diskText;
-            this.loadedClean = latest;
-            this.loadedBom = this.editBom;
-            this.docStale = this.fileKind !== "code";
-            this.saveNotice = { text: "Auto-saved", ok: true };
-            const notice = this.saveNotice;
-            cx.timer.after(1800, (ncx) => {
-              if (this.saveNotice === notice) { this.saveNotice = null; ncx.notify(); }
-            });
-          } else {
-            this._show(path, cx, {
-              keepMode: true, approvedLarge: this.approvedLargePath === path, keepNotice: true, skipGuard: true,
-            });
-            this.saveNotice = { text: "Saved", ok: true };
-            const notice = this.saveNotice;
-            cx.timer.after(2500, (ncx) => {
-              if (this.saveNotice === notice) { this.saveNotice = null; ncx.notify(); }
-            });
-          }
+          // Keep the live editor for both manual and auto-save. Re-reading via
+          // _show here rebuilds EditorState and loses caret/scroll/undo — save
+          // must only persist bytes and update the baseline/status. Preview
+          // data is marked stale and reloads when the user switches to it.
+          this.loadedRaw = diskText;
+          this.loadedClean = latest;
+          this.loadedBom = this.editBom;
+          this.fileKnownBytes = Buffer.byteLength(diskText, "utf8");
+          this.fileKnownLines = lineCount(latest);
+          this.fileTotalChars = Math.max(latest.length, this.fileKnownBytes);
+          this.fileTotalLines = this.fileKnownLines;
+          this.docStale = this.fileKind !== "code";
+          this.saveNotice = { text: auto ? "Auto-saved" : "Saved", ok: true };
+          const notice = this.saveNotice;
+          cx.timer.after(auto ? 1800 : 2500, (ncx) => {
+            if (this.saveNotice === notice) { this.saveNotice = null; ncx.notify(); }
+          });
         } else {
           this.saveNotice = null;
           if (this.autoSave) this.scheduleAutoSave(cx);
