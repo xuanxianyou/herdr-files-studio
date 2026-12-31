@@ -37,6 +37,12 @@ export function editState(info = {}) {
   return { editable: true, reason: "" };
 }
 
+/** Empty text files can start from an editable Source buffer; logs and binary previews cannot. */
+export function canStartEmptyEdit(kind, { logFile = false } = {}) {
+  if (logFile) return false;
+  return ["code", "markdown", "csv", "json"].includes(kind);
+}
+
 /**
  * Recognise only the explicit compare-and-swap failures emitted by
  * writeTextFile / writeRemoteCas / our own save checks. Ordinary IO errors

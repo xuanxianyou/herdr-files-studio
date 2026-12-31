@@ -42,7 +42,7 @@ import {
   selectionFromRange, selectionLineCount, buildSelectionPrompt, buildPathPrompt, pickAgentTarget, clipboardRestore,
 } from "./selection-core.js";
 import {
-  BOM, splitBom, composeBom, isEditDirty, editState, isConflictMessage,
+  BOM, splitBom, composeBom, isEditDirty, editState, canStartEmptyEdit, isConflictMessage,
   DirectoryJumpTracker, decodeDrafts, encodeDrafts,
   AUTO_SAVE_DELAY_MS, canAutoSave, dirtyTabFlags,
   normalizeDirPath, resolveDirectoryPath, sameDir, watchHitsFile,
@@ -2554,14 +2554,19 @@ export default class Files extends View {
   }
 
   startEmptyEdit(cx) {
-    if (!this.file || this.fileKind !== "code" || this.logFile) return;
+    if (!this.file || !canStartEmptyEdit(this.fileKind, { logFile: this.logFile })) return;
+    const kind = this.fileKind;
     this.emptyFile = false;
     this.emptyEditing = true;
     this.mode = "source";
     const ext = extOf(this.file);
-    this.makeEditor(LANG[ext] ?? (ext || "txt"), "", "code", {
+    const language = kind === "markdown" ? "markdown"
+      : kind === "json" ? "json"
+        : kind === "csv" ? "txt" : (LANG[ext] ?? (ext || "txt"));
+    this.makeEditor(language, "", kind, {
       editable: true, baseline: "", baselineRaw: this.loadedRaw ?? "", bom: this.loadedBom ?? "", keepNotice: true,
     }, cx);
+    this.docStale = kind !== "code";
     cx.notify();
   }
 
@@ -3556,7 +3561,7 @@ export default class Files extends View {
   body(t, font) {
     if (this.fileError) return this.emptyNote(t, this.fileError, this.file ? baseName(this.file) : "", true);
     if (this.emptyFile) {
-      if (this.fileKind === "code" && !this.logFile) return this.emptyFileEditCard(t);
+      if (canStartEmptyEdit(this.fileKind, { logFile: this.logFile })) return this.emptyFileEditCard(t);
       return this.emptyNote(t, "Empty file — nothing to show", this.file ? baseName(this.file) : "");
     }
     if (this.largeFile) return this.renderLargeFileGate(t);
