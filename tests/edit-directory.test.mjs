@@ -89,11 +89,12 @@ test("editState blocks truncated/large/invalid/log/non-source previews", () => {
   assert.equal(editState({ kind: "image", mode: "image", emptyFile: false, fileTruncated: false, encodingWarning: 0 }).editable, false);
   assert.equal(editState({ kind: "markdown", mode: "preview", emptyFile: false, fileTruncated: false, encodingWarning: 0 }).editable, false);
   assert.equal(editState({ kind: "markdown", mode: "source", emptyFile: false, fileTruncated: false, encodingWarning: 0 }).editable, true);
+  assert.equal(editState({ kind: "markdown", mode: "source", emptyFile: false, emptyEditing: true, fileTruncated: false, encodingWarning: 0 }).editable, true);
   assert.equal(editState({ kind: "csv", mode: "source", emptyFile: false, fileTruncated: false, encodingWarning: 0 }).editable, true);
   assert.equal(editState({ kind: "json", mode: "source", emptyFile: false, fileTruncated: false, encodingWarning: 0 }).editable, true);
 });
 
-test("empty Markdown/CSV/JSON/code files can start an editable Source frame", () => {
+test("empty Markdown/CSV/JSON/code files open as an editable Source frame", () => {
   for (const kind of ["code", "markdown", "csv", "json"]) {
     assert.equal(canStartEmptyEdit(kind), true, kind);
   }

@@ -10,7 +10,7 @@
 
 - **Markdown**：默认进入可编辑的 `Source`；点击 `Preview` 后才渲染。预览跟随 Herdr UI 字体，支持可折叠的 `Outline` 侧栏（筛选、点击跳转）、代码块 `Copy`、代码语法高亮、图片、表格，以及行内/块级数学公式（matplotlib mathtext，缓存到磁盘）。
 - **常见文件预览**：图片、CSV/TSV 表格、JSON 树、日志高亮、PDF（macOS PDFKit）。
-- **编辑与保存**：Source / 代码可编辑；空 Markdown / CSV / JSON / 代码文件也能从空内容开始编辑；`Save`、`Command/Ctrl+S`、dirty tab 标记、可选 `Auto`（1 秒 debounce）和 `Wrap`（软换行）；本地与远端都走 CAS 保存，磁盘被外部修改时不会覆盖，草稿会保留在 localStorage。
+- **编辑与保存**：Source / 代码可编辑；空 Markdown / CSV / JSON / 代码文件打开即进入可编辑 Source，无需额外点击；`Save`、`Command/Ctrl+S`、dirty tab 标记、可选 `Auto`（1 秒 debounce）和 `Wrap`（软换行）；本地与远端都走 CAS 保存，磁盘被外部修改时不会覆盖，草稿会保留在 localStorage。
 - **自动刷新**：外部进程或 Agent 改写当前文件后自动重读；Source 原地更新并保留光标，Preview / 图片 / PDF 重新加载。有未保存草稿时不会覆盖，目录监听事件即时触发，另有每 10 秒的文件签名检查兜底。
 - **快速打开**：`Cmd/Ctrl+O` 打开与 Project Search 同尺寸的居中 dialog（980×700）；模糊查找文件名 / 路径（支持 `:行:列`），↑/↓ 首尾循环；空输入先显示最近打开。最多索引 500 个文件，超过时状态栏提示 `file list limited to 500`；结果复用现有 tab 与 dirty guard。
 - **文件导航**：持久标签页、面包屑、上一/下一文件、`EXPLORER` 目录输入框（绝对/相对/`~`）、`↺ task` 返回终端目录。

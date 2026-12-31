@@ -1184,6 +1184,7 @@ export default class Files extends View {
           this.loadedRaw = diskText;
           this.loadedClean = latest;
           this.loadedBom = this.editBom;
+          this.emptyEditing = false;
           this.fileKnownBytes = Buffer.byteLength(diskText, "utf8");
           this.fileKnownLines = lineCount(latest);
           this.fileTotalChars = Math.max(latest.length, this.fileKnownBytes);
@@ -1629,15 +1630,18 @@ export default class Files extends View {
         if (draft && !dirtyDraft) this.clearDraft(path);
         const conflictNotice = { text: "File changed on disk since draft was saved — reload to see latest", conflict: true, error: true };
         if (clean.length === 0) {
-          if (dirtyDraft && kind === "code" && !this.logFile) {
+          if (editableBase && canStartEmptyEdit(kind, { logFile: this.logFile })) {
             this.emptyFile = false; this.mode = "source"; this.emptyEditing = true;
-            this.makeEditor(LANG[ext] ?? (ext || "txt"), dirtyDraft.value, "code", {
-              editable: true, baseline: dirtyDraft.baseline, baselineRaw: dirtyDraft.baselineRaw,
-              bom: dirtyDraft.bom, restoredDirty: true, keepNotice: true,
+            const active = dirtyDraft;
+            this.makeEditor(this.textEditorLanguage(kind, path), active ? active.value : "", kind, {
+              editable: true, baseline: active ? active.baseline : "", baselineRaw: active ? active.baselineRaw : text,
+              bom: active ? active.bom : this.loadedBom, restoredDirty: Boolean(active), keepNotice: true,
             }, cx);
-            if (dirtyDraft.baselineRaw !== text) this.saveNotice = conflictNotice;
+            if (active && active.baselineRaw !== text) this.saveNotice = conflictNotice;
+            this.docStale = kind !== "code";
           } else {
             this.emptyFile = true;
+            this.emptyEditing = false;
           }
           return;
         }
@@ -2343,6 +2347,7 @@ export default class Files extends View {
     this.loadedRaw = text;
     this.loadedClean = clean;
     this.loadedBom = this.editBom;
+    this.emptyEditing = false;
     const bytes = Buffer.byteLength(text, "utf8");
     this.fileKnownBytes = bytes;
     this.fileKnownLines = lineCount(clean);
@@ -2553,21 +2558,12 @@ export default class Files extends View {
     cx.notify();
   }
 
-  startEmptyEdit(cx) {
-    if (!this.file || !canStartEmptyEdit(this.fileKind, { logFile: this.logFile })) return;
-    const kind = this.fileKind;
-    this.emptyFile = false;
-    this.emptyEditing = true;
-    this.mode = "source";
-    const ext = extOf(this.file);
-    const language = kind === "markdown" ? "markdown"
-      : kind === "json" ? "json"
-        : kind === "csv" ? "txt" : (LANG[ext] ?? (ext || "txt"));
-    this.makeEditor(language, "", kind, {
-      editable: true, baseline: "", baselineRaw: this.loadedRaw ?? "", bom: this.loadedBom ?? "", keepNotice: true,
-    }, cx);
-    this.docStale = kind !== "code";
-    cx.notify();
+  textEditorLanguage(kind, path) {
+    if (kind === "markdown") return "markdown";
+    if (kind === "json") return "json";
+    if (kind === "csv") return "txt";
+    const ext = extOf(path);
+    return LANG[ext] ?? (ext || "txt");
   }
 
   actionButton(t, id, label, enabled = true, handler, primary = false) {
@@ -3061,7 +3057,7 @@ export default class Files extends View {
     const count = siblings.index >= 0
       ? `${siblings.index + 1} / ${siblings.files.length}`
       : siblings.pending ? "…" : siblings.files.length ? `– / ${siblings.files.length}` : "";
-    const modes = this.emptyFile || this.largeFile ? null : modeChoices(kind);
+    const modes = this.emptyFile || this.emptyEditing || this.largeFile ? null : modeChoices(kind);
     let info = "";
     if (kind === "image" && doc && !doc.error) {
       const ext = (doc.ext || extOf(this.file)).toUpperCase();
@@ -3530,13 +3526,6 @@ export default class Files extends View {
     return this.emptyNote(t, title, baseName(this.file ?? ""));
   }
 
-  emptyFileEditCard(t) {
-    return v_flex().id("files-empty-edit").flex_1().min_h(0).p(16).gap(8).items_start()
-      .child(div().text_size(12.5).text_color(t.muted).child("Empty file — nothing to show"))
-      .child(div().text_size(11.5).text_color(t.dim).child(baseName(this.file ?? "")))
-      .child(this.actionButton(t, "files-edit-empty", "Create file content", true, (_e, cx) => this.startEmptyEdit(cx), true));
-  }
-
   renderLargeFileGate(t) {
     const info = this.largeFile;
     const name = baseName(this.file ?? "");
@@ -3561,7 +3550,6 @@ export default class Files extends View {
   body(t, font) {
     if (this.fileError) return this.emptyNote(t, this.fileError, this.file ? baseName(this.file) : "", true);
     if (this.emptyFile) {
-      if (canStartEmptyEdit(this.fileKind, { logFile: this.logFile })) return this.emptyFileEditCard(t);
       return this.emptyNote(t, "Empty file — nothing to show", this.file ? baseName(this.file) : "");
     }
     if (this.largeFile) return this.renderLargeFileGate(t);
