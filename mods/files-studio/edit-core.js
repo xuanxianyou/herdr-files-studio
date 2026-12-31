@@ -182,3 +182,24 @@ export function resolveDirectoryPath(input, root, homeDir = null) {
 export function sameDir(a, b) {
   return normalizeDirPath(a) === normalizeDirPath(b);
 }
+
+/**
+ * Whether a watchFolder batch for `root` can mean the currently open file
+ * changed. watchFolder reports absolute changed paths; an entry equal to the
+ * file, the watched root, or an ancestor directory covers it. A sibling whose
+ * name merely starts with the file name does not.
+ */
+export function watchHitsFile(root, file, paths) {
+  if (!root || !file || !Array.isArray(paths) || !paths.length) return false;
+  const trim = value => (value === "/" ? "/" : value.replace(/\/+$/, ""));
+  const rootPath = trim(normalizeDirPath(root));
+  const target = trim(normalizeDirPath(`${rootPath}/${String(file).replaceAll("\\", "/")}`));
+  for (const path of paths) {
+    if (typeof path !== "string" || !path) continue;
+    const changed = trim(normalizeDirPath(path));
+    if (!changed) continue;
+    if (changed === target || changed === rootPath || changed === "/") return true;
+    if (target.startsWith(`${changed}/`)) return true;
+  }
+  return false;
+}

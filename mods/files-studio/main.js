@@ -45,7 +45,7 @@ import {
   BOM, splitBom, composeBom, isEditDirty, editState, isConflictMessage,
   DirectoryJumpTracker, decodeDrafts, encodeDrafts,
   AUTO_SAVE_DELAY_MS, canAutoSave, dirtyTabFlags,
-  normalizeDirPath, resolveDirectoryPath, sameDir,
+  normalizeDirPath, resolveDirectoryPath, sameDir, watchHitsFile,
 } from "./edit-core.js";
 import {
   readingFontName, readingFontCacheKey, markdownBodyTypography, markdownHeadingTypography,
@@ -269,6 +269,8 @@ export default class Files extends View {
     this.themeStamp = null; this.themeRefreshScheduled = false;
     this.softWrap = this.readPref(SOFT_WRAP_KEY, false);
     this.docStale = false;
+    this.fileSignature = "";
+    this.autoReloadToken = 0; this.autoReloading = false;
     this.markdownAsyncMeta = null;
     this.quickRecent = this.loadQuickRecent();
     this.loadedRaw = null; this.loadedClean = null; this.loadedBom = ""; this.emptyEditing = false;
@@ -330,6 +332,8 @@ export default class Files extends View {
 
   async close(cx) {
     this.loadToken = (this.loadToken || 0) + 1;
+    this.autoReloadToken = (this.autoReloadToken || 0) + 1;
+    this.autoReloading = false;
     this.jumpTracker?.invalidate();
     // Persist an unsaved draft before releasing the editor so pane close,
     // layout switch, hot reload and app quit can restore it.
@@ -383,9 +387,16 @@ export default class Files extends View {
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
-    if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading) return;
+    if (refocused && (context.dirtyAt || !context.watch)) {
+      context.catchUp = true;
+      context.fileDirtyAt = Date.now() + 1;
+    }
+    if (!active) return;
     const now = Date.now();
+    if (context.fileDirtyAt || now >= (context.fileCheckAt || 0)) {
+      this.checkOpenFile(context, cx, Boolean(context.fileDirtyAt));
+    }
+    if (this.loading) return;
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
   }
 
@@ -401,6 +412,9 @@ export default class Files extends View {
           const paths = await watch.pending;
           if (paths.length && context.watch === watch && this.current(context)) {
             context.dirtyAt = Date.now() + 1;
+            if (this.file && watchHitsFile(root, this.file, paths)) {
+              context.fileDirtyAt = Date.now() + 1;
+            }
             this.refreshIfDue(cx);
           }
         }
@@ -521,7 +535,10 @@ export default class Files extends View {
       this.customRoot = customRoot;
       this.root = effectiveRoot;
       this.on = on;
-      this.context = { key: next, cwd: effectiveRoot, baseCwd: taskCwd, customRoot, on, dirtyAt: 0 };
+      this.context = {
+        key: next, cwd: effectiveRoot, baseCwd: taskCwd, customRoot, on,
+        dirtyAt: 0, fileDirtyAt: 0, fileCheckAt: 0,
+      };
       this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.openFiles = [...(saved?.openFiles ?? [])];
       this.tabUse = new Map(saved?.tabUse ?? []);
@@ -1496,6 +1513,13 @@ export default class Files extends View {
 
   async _show(path, cx, opts = {}) {
     const token = (this.loadToken = (this.loadToken || 0) + 1);
+    this.autoReloadToken = (this.autoReloadToken || 0) + 1;
+    this.autoReloading = false;
+    this.fileSignature = "";
+    if (this.context) {
+      this.context.fileDirtyAt = 0;
+      this.context.fileCheckAt = Date.now() + 10000;
+    }
     const prevMode = this.mode;
     this.autoSaveBlocked = false;
     this.docStale = false;
@@ -1587,6 +1611,9 @@ export default class Files extends View {
         if (!this.isCurrent(token, path, context)) return;
         if (!read) { this.fileError = "This file is no longer available"; return; }
         const text = read.text;
+        const signature = await this.sourceSignature(abs, on);
+        if (!this.isCurrent(token, path, context)) return;
+        this.fileSignature = signature;
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
         const clean = text.replace(/^\uFEFF/, "");
         this.loadedRaw = text;
@@ -1698,7 +1725,11 @@ export default class Files extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(0); // never notify/commit state synchronously during the render that asked for this
       try {
-        const staged = await this.stageImage(under(root, path), path, on);
+        const abs = under(root, path);
+        const signature = await this.sourceSignature(abs, on);
+        if (!this.isCurrent(token, path, context)) return;
+        this.fileSignature = signature;
+        const staged = await this.stageImage(abs, path, on);
         if (!this.isCurrent(token, path, context)) return;
         this.doc = { kind: "image", ext, rel: staged.rel, width: staged.width, height: staged.height, error: null };
       } catch (e) {
@@ -1730,6 +1761,7 @@ export default class Files extends View {
         }
         const sourceAbs = under(root, path);
         const signature = await this.sourceSignature(sourceAbs, on);
+        if (this.isCurrent(token, path, context)) this.fileSignature = signature;
         const cacheKey = JSON.stringify([on ?? null, root, path]);
         if (signature) {
           const hit = this.pdfCache.get(cacheKey);
@@ -2240,6 +2272,106 @@ export default class Files extends View {
     if (cx) this._show(this.file, cx, { keepMode: true, approvedLarge: this.approvedLargePath === this.file });
   }
 
+  // Re-read only the open file after the folder watch reports a relevant
+  // change. Clean files refresh automatically; an editor with unsaved text is
+  // never replaced. Source editors update in place so their caret survives.
+  checkOpenFile(context, cx, force = false) {
+    context.fileDirtyAt = 0;
+    context.fileCheckAt = Date.now() + 10000;
+    const kind = this.fileKind;
+    if (!this.file || this.loadingFile || this.saving || this.hasUnsaved() || this.pendingAction || this.autoReloading) return;
+    if (!["code", "markdown", "csv", "json", "image", "pdf"].includes(kind)) return;
+    const path = this.file, root = this.root, on = this.on, abs = under(root, path);
+    const token = (this.autoReloadToken = (this.autoReloadToken || 0) + 1);
+    this.autoReloading = true;
+    cx.spawn(async cx => {
+      try {
+        const signature = await this.sourceSignature(abs, on);
+        if (token !== this.autoReloadToken || !this.current(context) || this.file !== path) return;
+        if (kind === "image" || kind === "pdf") {
+          if (!signature || signature === this.fileSignature) return;
+          this._reload(cx);
+          return;
+        }
+        if (!force && signature && signature === this.fileSignature) return;
+        const text = await readTextFile(abs, { on }).catch(() => null);
+        if (token !== this.autoReloadToken || !this.current(context) || this.file !== path) return;
+        if (typeof text !== "string") {
+          if (signature && signature !== this.fileSignature) this._reload(cx);
+          return;
+        }
+        if (text === this.loadedRaw) {
+          this.fileSignature = signature;
+          return;
+        }
+        if (this.hasUnsaved() || this.saving || this.pendingAction) return;
+        this.fileSignature = signature;
+        if (!this.applyReloadedText(text, cx)) {
+          this.fileSignature = "";
+          this._reload(cx);
+          return;
+        }
+        cx.notify();
+      } finally {
+        if (token === this.autoReloadToken) this.autoReloading = false;
+      }
+    });
+  }
+
+  applyReloadedText(text, cx) {
+    if (!this.file || !this.code || this.mode !== "source" || !this.editEditable) return false;
+    if (!["code", "markdown", "csv", "json"].includes(this.fileKind)) return false;
+    if (this.fileKind === "code" && this.logFile) return false;
+    if (this.hasUnsaved() || this.saving || this.pendingAction) return false;
+    const clean = text.replace(/^\uFEFF/, "");
+    if (!clean || clean.length > MAX_TEXT || invalidUtf8Count(clean) > 0) return false;
+    let selection = null;
+    try { selection = this.code.selected_range(); } catch { /* keep the editor */ }
+    this.cancelDraftPersist();
+    this.cancelAutoSave();
+    this.editBaseline = clean;
+    this.editBaselineRaw = text;
+    this.editBom = text.startsWith(BOM) ? BOM : "";
+    this.editValue = clean;
+    this.editDirty = false;
+    try { this.code.set_value(clean); } catch { return false; }
+    if (selection) {
+      const start = Math.max(0, Math.min(clean.length, Number(selection.start) || 0));
+      const end = Math.max(start, Math.min(clean.length, Number(selection.end) || 0));
+      try { this.code.set_selected_range({ start, end }); } catch { /* keep loaded text */ }
+    }
+    this.loadedRaw = text;
+    this.loadedClean = clean;
+    this.loadedBom = this.editBom;
+    const bytes = Buffer.byteLength(text, "utf8");
+    this.fileKnownBytes = bytes;
+    this.fileKnownLines = lineCount(clean);
+    this.fileTotalChars = Math.max(clean.length, bytes);
+    this.fileTotalLines = this.fileKnownLines;
+    this.fileTruncated = false;
+    this.encodingWarning = 0;
+    this.emptyFile = false;
+    this.emptyEditing = false;
+    this.largeFile = null;
+    this.autoSaveBlocked = false;
+    this.saveNotice = null;
+    this.clearDraft(this.file);
+    if (this.fileKind === "markdown") {
+      this.doc = this.prepareMarkdown(clean, this.file, this.root, this.on);
+      this.markdownAsyncMeta = null;
+      this.docStale = true;
+    } else if (this.fileKind === "csv") {
+      this.doc = this.prepareCsv(clean, extOf(this.file));
+      this.docStale = true;
+    } else if (this.fileKind === "json") {
+      this.doc = this.prepareJson(clean, false);
+      this.docStale = true;
+    } else {
+      this.docStale = false;
+    }
+    return true;
+  }
+
   setMode(mode, cx) {
     if (!this.mode || this.mode === mode) return;
     if (this.hasUnsaved()) {
@@ -2403,7 +2535,8 @@ export default class Files extends View {
     const now = Date.now();
     this.context = {
       key: oldContext.key, cwd: canonical, baseCwd: this.baseRoot, customRoot, on: machine,
-      dirtyAt: now + 1, catchUp: true, lastStatus: -1, pollAt: 0, watchAt: 0, watch: null,
+      dirtyAt: now + 1, fileDirtyAt: 0, fileCheckAt: 0, catchUp: true,
+      lastStatus: -1, pollAt: 0, watchAt: 0, watch: null,
     };
     this.customRoot = customRoot;
     this.root = canonical;

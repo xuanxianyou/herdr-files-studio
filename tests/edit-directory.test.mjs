@@ -5,7 +5,7 @@ import {
   BOM, splitBom, composeBom, isEditDirty, editState, isConflictMessage,
   DirectoryJumpTracker, validDraft, decodeDrafts, encodeDrafts,
   AUTO_SAVE_DELAY_MS, canAutoSave, dirtyTabFlags,
-  normalizeDirPath, resolveDirectoryPath, sameDir,
+  normalizeDirPath, resolveDirectoryPath, sameDir, watchHitsFile,
 } from "../mods/files-studio/edit-core.js";
 
 test("BOM helpers preserve and strip leading UTF-8 BOM", () => {
@@ -111,6 +111,20 @@ test("directory path normalization and resolution", () => {
   assert.equal(resolveDirectoryPath("C:\\x\\..\\y", "/repo", "/home/me"), "C:/y");
   assert.equal(sameDir("/repo/project/", "/repo/project"), true);
   assert.equal(sameDir("/repo/a", "/repo/b"), false);
+});
+
+test("folder watch batches identify only changes that cover the open file", () => {
+  const root = "/repo/project";
+  assert.equal(watchHitsFile(root, "docs/guide.md", ["/repo/project/docs/guide.md"]), true);
+  assert.equal(watchHitsFile(root, "docs/guide.md", ["/repo/project"]), true);
+  assert.equal(watchHitsFile(root, "docs/guide.md", ["/repo/project/docs"]), true);
+  assert.equal(watchHitsFile(root, "docs/guide.md", ["/repo/project/docs/guide.md.bak"]), false);
+  assert.equal(watchHitsFile(root, "docs/guide.md", ["/repo/project/docs/other.md"]), false);
+  assert.equal(watchHitsFile(root, "docs/guide.md", ["C:\\repo\\project\\docs\\guide.md"]), false);
+  assert.equal(watchHitsFile(root, "docs\\guide.md", ["/repo/project/docs/guide.md"]), true);
+  assert.equal(watchHitsFile("C:\\repo\\project", "docs\\guide.md", ["C:\\repo\\project\\docs\\guide.md"]), true);
+  assert.equal(watchHitsFile(root, "docs/guide.md", []), false);
+  assert.equal(watchHitsFile(root, "", ["/repo/project/docs/guide.md"]), false);
 });
 
 test("auto-save gating and tab dirty flags stay conservative", () => {
